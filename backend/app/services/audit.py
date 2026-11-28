@@ -311,6 +311,7 @@ def append_user_account_event(
         "user.reactivated",
         "user.password_reset",
         "user.password_changed",
+        "user.password_recovered",
         "user.provisioned",
     ],
     user_id: UUID,

@@ -411,7 +411,7 @@ def test_seed_accepts_database_at_current_migration_head(
             return self
 
         def one(self) -> tuple[str, str]:
-            return ("sitara_dev", "0031_super_admin_account_management")
+            return ("sitara_dev", "0033_break_glass_recovery")
 
     class FakeEngine:
         def connect(self) -> FakeConnection:

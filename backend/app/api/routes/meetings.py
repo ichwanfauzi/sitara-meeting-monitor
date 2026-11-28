@@ -51,6 +51,7 @@ from app.schemas.meetings import (
 )
 from app.services.audit import AuditEventWriteError, record_denied_meeting_transition
 from app.services.meetings import (
+    DecisionBriefApprovalRequired,
     DecisionBriefSourceRevisionConflict,
     DecisionBriefSubmissionIneligible,
     DecisionBriefVersionNotFound,
@@ -63,6 +64,7 @@ from app.services.meetings import (
     InvalidMeetingReference,
     InvalidMeetingTransition,
     InvalidMinutesRevisionStructure,
+    LegacyMinutesRevisionRequiresRestructuring,
     MeetingAgendaNotFound,
     MeetingAgendaReferenced,
     MeetingMutationDenied,
@@ -729,6 +731,19 @@ def post_meeting_transition(
                 "has a valid minutes review"
             ),
         ) from error
+    except LegacyMinutesRevisionRequiresRestructuring as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Meeting cannot be finalized until active legacy minutes are reviewed "
+                "and saved as a new structured (format 2) revision"
+            ),
+        ) from error
+    except DecisionBriefApprovalRequired as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("Meeting cannot be finalized until the active Decision Brief is approved"),
+        ) from error
     except InvalidMeetingTransition as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -872,7 +887,7 @@ def _serialize_decision_brief_versions(
         )
     )
     decision_ids = {entry.source_decision_id for entry in entries}
-    source_context: dict[UUID, tuple[MinutesDecision, MinutesDiscussion, Agenda]] = {}
+    source_context: dict[UUID, tuple[MinutesDecision, MinutesDiscussion, Agenda | None]] = {}
     if decision_ids:
         source_rows = session.execute(
             select(MinutesDecision, MinutesDiscussion, Agenda)
@@ -884,7 +899,7 @@ def _serialize_decision_brief_versions(
                     MinutesDiscussion.minutes_revision_id == MinutesDecision.minutes_revision_id,
                 ),
             )
-            .join(
+            .outerjoin(
                 Agenda,
                 and_(
                     Agenda.id == MinutesDiscussion.agenda_id,
@@ -905,8 +920,8 @@ def _serialize_decision_brief_versions(
             DecisionBriefDecisionResponse(
                 decision_id=source_decision.id,
                 source_decision_text=source_decision.decision_text,
-                source_agenda_id=source_agenda.id,
-                source_agenda_title=source_agenda.title,
+                source_agenda_id=source_agenda.id if source_agenda is not None else None,
+                source_agenda_title=source_agenda.title if source_agenda is not None else None,
                 source_discussion_id=source_discussion.id,
                 source_discussion_subject=source_discussion.subject,
                 brief_text=entry.brief_text,

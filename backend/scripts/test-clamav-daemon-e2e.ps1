@@ -360,10 +360,10 @@ try {
         $workerImage,
         "heads"
     ) -Quiet
-    if ($alembicHeads -notmatch "0020_minutes_pic_suggestion\s+\(head\)") {
+    if ($alembicHeads -notmatch "0033_break_glass_recovery\s+\(head\)") {
         throw "The built evidence-scanner image does not contain the expected Alembic head"
     }
-    Write-Host "Built evidence-scanner image migration head: 0020_minutes_pic_suggestion"
+    Write-Host "Built evidence-scanner image migration head: 0033_break_glass_recovery"
 
     foreach ($network in @($networkName, $scannerNetworkName, $egressNetworkName)) {
         if ((Get-DockerIds -Arguments @(
@@ -639,8 +639,8 @@ try {
         "-Atc",
         "SELECT version_num FROM alembic_version"
     ) -Quiet).Trim()
-    if ($revision -ne "0020_minutes_pic_suggestion") {
-        throw "Disposable database migration head was '$revision', expected 0020_minutes_pic_suggestion"
+    if ($revision -ne "0033_break_glass_recovery") {
+        throw "Disposable database migration head was '$revision', expected 0033_break_glass_recovery"
     }
     Write-Host "Disposable database migration head: $revision"
 

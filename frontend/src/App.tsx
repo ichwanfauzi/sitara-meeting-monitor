@@ -181,8 +181,7 @@ function AuthenticatedApp({
   const targetActionItemId = actionItemIdFromHash(routeHash);
   const hasPicRole = authenticatedUser.roles.includes('PIC');
   const hasSuperAdminRole = authenticatedUser.roles.includes('SUPER_ADMIN');
-  const isStandaloneSuperAdmin =
-    authenticatedUser.roles.length === 1 && hasSuperAdminRole;
+  const isStandaloneSuperAdmin = authenticatedUser.roles.length === 1 && hasSuperAdminRole;
   const canReadMeetings =
     !hasPicRole &&
     !hasSuperAdminRole &&
@@ -397,7 +396,7 @@ function AuthenticatedApp({
                           ? 'Repository & Pencarian'
                           : activeView === 'admin-users'
                             ? 'Pengguna'
-                          : 'Dashboard'}
+                            : 'Dashboard'}
               </strong>
             </div>
           </div>

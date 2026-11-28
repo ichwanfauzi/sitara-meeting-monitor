@@ -19,9 +19,9 @@ Before editing code, read:
 4. Never commit `.env`, credentials, tokens, private keys, production data, or confidential meeting content. Use synthetic fixtures.
 5. Do not test destructively against production. Use versioned Alembic migrations and isolated test databases.
 6. Enforce authorization server-side for every endpoint, object, search result, export, and file download.
-7. PIC must not access full restricted minutes/Decision Brief or mutate official status, including by direct API request.
-8. During a live meeting, active Rektor, Warek, and Secretariat users may edit minutes. The per-meeting notetaker identity is recorded but is not an exclusive edit gate; use revision concurrency controls. PIC and Super Admin remain unable to read full minutes.
-9. Authorized Secretariat and Manager Legal users have the same operational authority, including official task status changes. PIC and Super Admin do not inherit this business permission.
+7. Action Item PIC is determined by an active assignment, not by an account role. Assignment grants task-read, progress, and evidence scope only; it does not grant official-status authority. PIC and Super Admin must not access full restricted minutes/Decision Brief.
+8. Active Rektor may read but not mutate meeting setup or minutes. During a live meeting, active Secretariat, Manager Legal, and Warek users may edit minutes; the per-meeting notetaker identity is recorded but is not an exclusive edit gate; use revision concurrency controls. PIC and Super Admin remain unable to read full minutes.
+9. Authorized Secretariat and Manager Legal users have the same operational authority, including official task status changes, even when assigned to an Action Item. An assignment alone does not grant this business permission; Super Admin remains excluded.
 10. A decision may generate zero or multiple action items. Each task has one active main PIC and may have supporting PICs.
 11. AI/OCR output remains a draft until a permitted human reviews it; never submit confidential data to an external service without approval.
 12. Keep changes small and layered. Do not add dependencies or design patterns without a concrete need.

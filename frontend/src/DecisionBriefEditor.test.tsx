@@ -20,7 +20,7 @@ const meeting = {
   title: 'Rapat sintetis Decision Brief',
   meeting_date: '2026-10-15',
   notetaker_id: user.id,
-  status: 'FINAL',
+  status: 'LIVE',
   agendas: [
     {
       id: '50000000-0000-4000-8000-000000000001',
@@ -117,10 +117,28 @@ describe('DecisionBriefEditor', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<DecisionBriefEditor authenticatedUser={user} targetMeetingId={meetingId} />);
 
-    expect(await screen.findByText('Rapat arsip · hanya dapat dilihat dan dicetak.')).toBeVisible();
+    expect(await screen.findByText(/Rapat arsip · hanya dapat dilihat dan dicetak./)).toBeVisible();
     expect(screen.getByRole('banner')).toHaveTextContent(
       `${meeting.meeting_number} · ${meeting.title}`,
     );
+    expect(screen.queryByRole('form', { name: 'Isi Decision Brief' })).toBeNull();
+    expect(screen.queryByRole('table', { name: 'Form tabel Decision Brief' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Simpan Decision Brief' })).toBeNull();
+  });
+
+  it('keeps a finalized meeting read-only after brief approval', async () => {
+    const finalizedMeeting = { ...meeting, status: 'FINAL' };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      if (url === '/api/v1/meetings?limit=100&offset=0') return jsonResponse([finalizedMeeting]);
+      if (url.endsWith('/minutes-revisions')) return jsonResponse(revisions);
+      if (url.endsWith('/decision-briefs')) return jsonResponse([]);
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<DecisionBriefEditor authenticatedUser={user} targetMeetingId={meetingId} />);
+
+    expect(await screen.findByText(/Rapat final · hanya dapat dilihat dan dicetak./)).toBeVisible();
     expect(screen.queryByRole('form', { name: 'Isi Decision Brief' })).toBeNull();
     expect(screen.queryByRole('table', { name: 'Form tabel Decision Brief' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Simpan Decision Brief' })).toBeNull();
@@ -445,6 +463,69 @@ describe('DecisionBriefEditor', () => {
     expect(screen.queryByRole('heading', { name: 'Versi 1' })).not.toBeInTheDocument();
     expect(screen.queryByText('Draf')).not.toBeInTheDocument();
   });
+  it('shows why a Decision Brief submission was blocked by a workflow conflict', async () => {
+    const userActions = userEvent.setup();
+    document.cookie = 'sitara_csrf=csrf-test-token; Path=/';
+    const draftBrief = {
+      id: '80000000-0000-4000-8000-000000000004',
+      meeting_id: meetingId,
+      source_minutes_revision_id: revisionId,
+      version_number: 1,
+      summary: 'Ringkasan keputusan sintetis.',
+      notes: null,
+      created_by_id: user.id,
+      created_at: '2026-10-15T10:00:00Z',
+      is_stale: false,
+      approval_state: 'DRAFT',
+      approval_events: [],
+      decisions: [
+        {
+          decision_id: decisionId,
+          source_decision_text: 'Lengkapi laporan triwulan',
+          source_agenda_id: meeting.agendas[0].id,
+          source_agenda_title: 'Evaluasi layanan',
+          source_discussion_id: revisions[0].discussions[0].id,
+          source_discussion_subject: 'Evaluasi triwulan',
+          brief_text: null,
+          priority: '',
+          editorial_note: null,
+          position: 1,
+        },
+      ],
+    };
+    let submitCount = 0;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = String(input);
+        if (url === '/api/v1/meetings?limit=100&offset=0') return jsonResponse([meeting]);
+        if (url.endsWith('/minutes-revisions')) return jsonResponse(revisions);
+        if (url.endsWith(`/decision-briefs/${draftBrief.id}/submit`) && init?.method === 'POST') {
+          submitCount += 1;
+          expect(new Headers(init.headers).get('X-CSRF-Token')).toBe('csrf-test-token');
+          return jsonResponse(
+            { detail: 'Decision Brief action is not allowed in its current state' },
+            409,
+          );
+        }
+        if (url.endsWith('/decision-briefs')) return jsonResponse([draftBrief]);
+        throw new Error(`Unexpected request: ${url}`);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    render(<DecisionBriefEditor authenticatedUser={user} targetMeetingId={meetingId} />);
+
+    expect(await screen.findByText('Belum diajukan')).toBeVisible();
+    await userActions.click(screen.getByRole('button', { name: 'Ajukan persetujuan' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Ajukan persetujuan' })).toBeEnabled(),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Decision Brief action is not allowed in its current state',
+    );
+    expect(submitCount).toBe(1);
+  });
+
   it('preserves unsaved changes after a source conflict without resubmitting them', async () => {
     const userActions = userEvent.setup();
     document.cookie = 'sitara_csrf=csrf-test-token; Path=/';

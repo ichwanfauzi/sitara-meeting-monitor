@@ -732,10 +732,7 @@ describe('SITARA authentication', () => {
   });
 
   it('shows account-management navigation only to a standalone Super Admin', async () => {
-    vi.stubGlobal(
-      'fetch',
-      authenticatedFetch({ ...secretary, roles: ['SUPER_ADMIN'] }),
-    );
+    vi.stubGlobal('fetch', authenticatedFetch({ ...secretary, roles: ['SUPER_ADMIN'] }));
     render(<App />);
 
     expect(await screen.findByRole('link', { name: 'Pengguna' })).toHaveAttribute(
@@ -754,10 +751,7 @@ describe('SITARA authentication', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Halaman ini hanya tersedia untuk Super Admin.',
     );
-    expect(fetchMock).not.toHaveBeenCalledWith(
-      '/api/v1/admin/users',
-      expect.anything(),
-    );
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/v1/admin/users', expect.anything());
   });
 
   it('blocks direct editor navigation for a PIC session', async () => {

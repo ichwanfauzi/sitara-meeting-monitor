@@ -1,3 +1,5 @@
+import io
+import os
 from datetime import date
 from pathlib import Path
 from uuid import uuid4
@@ -6,7 +8,9 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from app.break_glass_recovery import read_database_fingerprint
 from app.core.config import get_settings
+from app.models.audit import AuditEvent
 from app.models.auth import User
 from app.models.meeting import (
     Agenda,
@@ -20,17 +24,44 @@ from app.models.meeting import (
     MinutesRevision,
 )
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 
-def test_alembic_revision_identifiers_fit_version_column() -> None:
+def test_alembic_revision_identifiers_have_version_table_compatibility() -> None:
     backend_dir = Path(__file__).resolve().parents[1]
     config = Config(str(backend_dir / "alembic.ini"))
     revisions = list(ScriptDirectory.from_config(config).walk_revisions())
 
     assert revisions
-    assert all(len(revision.revision) <= 32 for revision in revisions)
+    long_revisions = [revision.revision for revision in revisions if len(revision.revision) > 32]
+    assert long_revisions == ["0031_super_admin_account_management"]
+    assert len(long_revisions[0]) <= 64
+
+
+def test_postgresql_revision_compatibility_widens_version_table_before_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend_dir = Path(__file__).resolve().parents[1]
+    output = io.StringIO()
+    database_url = "postgresql+psycopg://sitara_test@localhost/sitara_migration_test"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    get_settings.cache_clear()
+    config = Config(str(backend_dir / "alembic.ini"), output_buffer=output)
+    config.set_main_option("sqlalchemy.url", database_url)
+
+    try:
+        command.upgrade(config, "0030_action_item_status_audit:head", sql=True)
+    finally:
+        get_settings.cache_clear()
+
+    sql = output.getvalue()
+    widen_position = sql.index(
+        "ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)"
+    )
+    long_revision_stamp_position = sql.index("'0031_super_admin_account_management'")
+    assert widen_position < long_revision_stamp_position
 
 
 def test_external_meeting_participants_migration_creates_reversible_table(
@@ -257,6 +288,131 @@ def test_decision_brief_priority_migration_allows_blank_and_keeps_append_only_gu
         get_settings.cache_clear()
 
 
+def test_optional_minutes_agenda_migration_is_reversible_without_agenda_less_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = Config(str(backend_dir / "alembic.ini"))
+    database_path = tmp_path / "optional-minutes-agenda.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    config.set_main_option("sqlalchemy.url", database_url)
+    get_settings.cache_clear()
+    engine = create_engine(database_url)
+
+    try:
+        command.upgrade(config, "0031_super_admin_account_management")
+        command.upgrade(config, "head")
+        agenda_id_column = next(
+            column
+            for column in inspect(engine).get_columns("minutes_discussions")
+            if column["name"] == "agenda_id"
+        )
+        assert agenda_id_column["nullable"] is True
+        with engine.connect() as connection:
+            discussion_triggers = set(
+                connection.execute(
+                    text(
+                        "SELECT name FROM sqlite_master "
+                        "WHERE type = 'trigger' AND tbl_name = 'minutes_discussions'"
+                    )
+                ).scalars()
+            )
+        assert {
+            "trg_minutes_discussions_no_update",
+            "trg_minutes_discussions_no_delete",
+        } <= discussion_triggers
+
+        command.downgrade(config, "0031_super_admin_account_management")
+        agenda_id_column = next(
+            column
+            for column in inspect(engine).get_columns("minutes_discussions")
+            if column["name"] == "agenda_id"
+        )
+        assert agenda_id_column["nullable"] is False
+        with engine.connect() as connection:
+            discussion_triggers = set(
+                connection.execute(
+                    text(
+                        "SELECT name FROM sqlite_master "
+                        "WHERE type = 'trigger' AND tbl_name = 'minutes_discussions'"
+                    )
+                ).scalars()
+            )
+        assert {
+            "trg_minutes_discussions_no_update",
+            "trg_minutes_discussions_no_delete",
+        } <= discussion_triggers
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_optional_minutes_agenda_migration_refuses_data_losing_downgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = Config(str(backend_dir / "alembic.ini"))
+    database_path = tmp_path / "optional-minutes-agenda-data.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    config.set_main_option("sqlalchemy.url", database_url)
+    get_settings.cache_clear()
+    engine = create_engine(database_url)
+
+    try:
+        command.upgrade(config, "head")
+        actor_id = uuid4()
+        meeting_id = uuid4()
+        revision_id = uuid4()
+        with Session(engine) as session:
+            actor = User(
+                id=actor_id,
+                email="optional-agenda-migration@example.test",
+                full_name="Synthetic Optional Agenda User",
+                password_hash="synthetic-only-not-used",
+            )
+            meeting = Meeting(
+                id=meeting_id,
+                meeting_number="OPTIONAL-AGENDA-MIGRATION-001",
+                title="Synthetic optional agenda migration",
+                meeting_date=date(2026, 11, 26),
+                creator=actor,
+            )
+            revision = MinutesRevision(
+                id=revision_id,
+                meeting_id=meeting_id,
+                revision_number=1,
+                format_version=2,
+                content=None,
+                created_by_id=actor_id,
+            )
+            discussion = MinutesDiscussion(
+                meeting_id=meeting_id,
+                minutes_revision_id=revision_id,
+                agenda_id=None,
+                discussion_number=1,
+                content="Synthetic agenda-less discussion",
+            )
+            session.add_all((actor, meeting, revision, discussion))
+            session.commit()
+
+        with pytest.raises(
+            RuntimeError,
+            match="Cannot require agenda references while agenda-less minutes discussions exist",
+        ):
+            command.downgrade(config, "0031_super_admin_account_management")
+
+        with engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0032_optional_minutes_agenda"
+            )
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()
+
+
 def test_content_audit_migration_accepts_save_events_and_preserves_append_only_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -271,74 +427,7 @@ def test_content_audit_migration_accepts_save_events_and_preserves_append_only_h
     actor_id, meeting_id, minutes_id, brief_id, source_id = (str(uuid4()) for _ in range(5))
 
     try:
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    "CREATE TABLE users (id CHAR(32) PRIMARY KEY, email VARCHAR(320) NOT NULL, "
-                    "full_name VARCHAR(200) NOT NULL, password_hash VARCHAR(255) NOT NULL, "
-                    "is_active BOOLEAN NOT NULL)"
-                )
-            )
-            connection.execute(
-                text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
-            )
-            connection.execute(
-                text(
-                    "INSERT INTO alembic_version (version_num) "
-                    "VALUES ('0023_minutes_manual_target')"
-                )
-            )
-            connection.execute(
-                text(
-                    "CREATE TABLE audit_events ("
-                    "id CHAR(32) NOT NULL, actor_user_id CHAR(32) NOT NULL, "
-                    "actor_roles JSON NOT NULL, action VARCHAR(100) NOT NULL, "
-                    "object_type VARCHAR(50) NOT NULL, object_id CHAR(32) NOT NULL, "
-                    "result VARCHAR(20) NOT NULL, correlation_id CHAR(32), "
-                    "before_values JSON, after_values JSON, "
-                    "occurred_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "
-                    "CONSTRAINT pk_audit_events PRIMARY KEY (id), "
-                    "CONSTRAINT fk_audit_events_actor_user_id_users "
-                    "FOREIGN KEY(actor_user_id) REFERENCES users (id) ON DELETE RESTRICT, "
-                    "CONSTRAINT ck_audit_events_action CHECK (action IN "
-                    "('meeting.status_changed', 'meeting.metadata_updated', "
-                    "'meeting.agenda_changed', 'meeting.participant_changed', "
-                    "'meeting.notetaker_handover_requested', "
-                    "'meeting.notetaker_handover_approved', 'decision_brief.submitted', "
-                    "'decision_brief.withdrawn', 'decision_brief.approved', "
-                    "'decision_brief.rejected', 'disposition.created', "
-                    "'action_item.created', 'action_item.assignment_changed', "
-                    "'action_item.updated', 'action_item.deleted')), "
-                    "CONSTRAINT ck_audit_events_object_type CHECK (object_type IN "
-                    "('meeting', 'decision_brief_version', 'disposition', 'action_item')), "
-                    "CONSTRAINT ck_audit_events_action_object_pair CHECK ("
-                    "(action IN ('meeting.status_changed', 'meeting.metadata_updated', "
-                    "'meeting.agenda_changed', 'meeting.participant_changed', "
-                    "'meeting.notetaker_handover_requested', "
-                    "'meeting.notetaker_handover_approved') AND object_type = 'meeting') OR "
-                    "(action IN ('decision_brief.submitted', 'decision_brief.withdrawn', "
-                    "'decision_brief.approved', 'decision_brief.rejected') "
-                    "AND object_type = 'decision_brief_version') OR "
-                    "(action = 'disposition.created' AND object_type = 'disposition') OR "
-                    "(action IN ('action_item.created', 'action_item.assignment_changed', "
-                    "'action_item.updated', 'action_item.deleted') "
-                    "AND object_type = 'action_item')), "
-                    "CONSTRAINT ck_audit_events_result CHECK "
-                    "(result IN ('SUCCEEDED', 'DENIED')))"
-                )
-            )
-            connection.execute(
-                text(
-                    "CREATE TRIGGER trg_audit_events_no_update BEFORE UPDATE ON audit_events "
-                    "BEGIN SELECT RAISE(ABORT, 'Audit event history is append-only'); END"
-                )
-            )
-            connection.execute(
-                text(
-                    "CREATE TRIGGER trg_audit_events_no_delete BEFORE DELETE ON audit_events "
-                    "BEGIN SELECT RAISE(ABORT, 'Audit event history is append-only'); END"
-                )
-            )
+        command.upgrade(config, "0023_minutes_manual_target")
         command.upgrade(config, "0024_content_audit_events")
         command.downgrade(config, "0023_minutes_manual_target")
         with engine.connect() as connection:
@@ -1199,14 +1288,21 @@ def test_decision_brief_approval_migration_adds_append_only_event_history(
 
     try:
         command.upgrade(config, "0016_meeting_live_editing")
-        with Session(engine) as session:
-            actor = User(
-                id=actor_id,
-                email="brief-approval-migration@example.test",
-                full_name="Synthetic Brief Approver",
-                password_hash="synthetic-only-not-used",
-                is_active=True,
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (id, email, full_name, password_hash, is_active) "
+                    "VALUES (:id, :email, :full_name, :password_hash, :is_active)"
+                ),
+                {
+                    "id": actor_id.hex,
+                    "email": "brief-approval-migration@example.test",
+                    "full_name": "Synthetic Brief Approver",
+                    "password_hash": "synthetic-only-not-used",
+                    "is_active": True,
+                },
             )
+        with Session(engine) as session:
             meeting = Meeting(
                 id=meeting_id,
                 meeting_number="BRIEF-APPROVAL-MIGRATION-001",
@@ -1230,7 +1326,7 @@ def test_decision_brief_approval_migration_adds_append_only_event_history(
                 summary="Synthetic immutable Decision Brief",
                 created_by_id=actor_id,
             )
-            session.add_all([actor, meeting, revision, version])
+            session.add_all([meeting, revision, version])
             session.commit()
 
         command.upgrade(config, "head")
@@ -1312,7 +1408,7 @@ def test_user_job_title_migration_preserves_rows_and_blocks_data_loss(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
         assert user == ("Synthetic Existing User", None)
-        assert migration_head == "0030_action_item_status_audit"
+        assert migration_head == "0033_break_glass_recovery"
 
         with engine.begin() as connection:
             connection.execute(
@@ -1388,7 +1484,7 @@ def test_audit_event_migration_is_append_only_and_refuses_data_loss(
         with engine.connect() as connection:
             assert (
                 connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                == "0030_action_item_status_audit"
+                == "0033_break_glass_recovery"
             )
             connection.execute(
                 text(
@@ -1439,6 +1535,282 @@ def test_audit_event_migration_is_append_only_and_refuses_data_loss(
             assert connection.execute(text("SELECT count(*) FROM audit_events")).scalar_one() == 1
     finally:
         engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_break_glass_recovery_migration_allows_system_event_and_protects_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = Config(str(backend_dir / "alembic.ini"))
+    database_path = tmp_path / "break-glass-audit.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    config.set_main_option("sqlalchemy.url", database_url)
+    get_settings.cache_clear()
+    engine = create_engine(database_url)
+    target_id = str(uuid4())
+
+    try:
+        command.upgrade(config, "0032_optional_minutes_agenda")
+        command.upgrade(config, "head")
+
+        checks = {
+            constraint["name"]
+            for constraint in inspect(engine).get_check_constraints("audit_events")
+        }
+        assert {
+            "ck_audit_events_action",
+            "ck_audit_events_action_object_pair",
+            "ck_audit_events_recovery_actor",
+        } <= checks
+        with engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0033_break_glass_recovery"
+            )
+            triggers = set(
+                connection.execute(
+                    text("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+                ).scalars()
+            )
+        assert {
+            "trg_audit_events_no_update",
+            "trg_audit_events_no_delete",
+        } <= triggers
+
+        command.downgrade(config, "0032_optional_minutes_agenda")
+        downgraded_checks = {
+            constraint["name"]
+            for constraint in inspect(engine).get_check_constraints("audit_events")
+        }
+        assert "ck_audit_events_recovery_actor" not in downgraded_checks
+        with engine.connect() as connection:
+            downgraded_triggers = set(
+                connection.execute(
+                    text("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+                ).scalars()
+            )
+        assert {
+            "trg_audit_events_no_update",
+            "trg_audit_events_no_delete",
+        } <= downgraded_triggers
+        command.upgrade(config, "head")
+
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (id, email, full_name, password_hash, is_active) "
+                    "VALUES (:id, :email, :full_name, :password_hash, :is_active)"
+                ),
+                {
+                    "id": target_id,
+                    "email": "break-glass-target@example.test",
+                    "full_name": "Synthetic Break-Glass Target",
+                    "password_hash": "synthetic-only-not-used",
+                    "is_active": True,
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO audit_events "
+                    "(id, actor_user_id, actor_roles, actor_type, action, object_type, "
+                    "object_id, result, before_values, after_values) "
+                    "VALUES (:id, NULL, '[]', 'SYSTEM', 'user.password_recovered', 'user', "
+                    ":object_id, 'SUCCEEDED', '{\"must_change_password\":\"false\"}', "
+                    '\'{"must_change_password":"true","reason":"Synthetic test"}\')'
+                ),
+                {"id": str(uuid4()), "object_id": target_id},
+            )
+
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO audit_events "
+                    "(id, actor_user_id, actor_roles, actor_type, action, object_type, "
+                    "object_id, result, before_values, after_values) "
+                    "VALUES (:id, :actor_id, '[\"SUPER_ADMIN\"]', 'USER', "
+                    "'user.password_recovered', 'user', :object_id, 'SUCCEEDED', "
+                    '\'{"must_change_password":"false"}\', '
+                    '\'{"must_change_password":"true","reason":"Synthetic test"}\')'
+                ),
+                {
+                    "id": str(uuid4()),
+                    "actor_id": target_id,
+                    "object_id": target_id,
+                },
+            )
+
+        with pytest.raises(
+            RuntimeError,
+            match="Cannot downgrade while Super Admin recovery audit events exist",
+        ):
+            command.downgrade(config, "0032_optional_minutes_agenda")
+
+        with engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0033_break_glass_recovery"
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT count(*) FROM audit_events WHERE action = 'user.password_recovered'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_break_glass_migration_compiles_postgresql_constraints_offline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend_dir = Path(__file__).resolve().parents[1]
+    output = io.StringIO()
+    database_url = "postgresql+psycopg://sitara_test@127.0.0.1/sitara_test"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    get_settings.cache_clear()
+    config = Config(str(backend_dir / "alembic.ini"), output_buffer=output)
+    config.set_main_option("sqlalchemy.url", database_url)
+
+    try:
+        command.upgrade(config, "0032_optional_minutes_agenda:head", sql=True)
+    finally:
+        get_settings.cache_clear()
+
+    generated_sql = output.getvalue()
+    assert "0033_break_glass_recovery" in generated_sql
+    assert "ck_audit_events_recovery_actor" in generated_sql
+    assert "'user.password_recovered'" in generated_sql
+
+
+def test_break_glass_migration_on_disposable_postgresql(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url_value = os.getenv("SITARA_BREAK_GLASS_MIGRATION_TEST_URL")
+    if not database_url_value:
+        pytest.skip("SITARA_BREAK_GLASS_MIGRATION_TEST_URL is not configured")
+
+    database_url = make_url(database_url_value)
+    if (
+        database_url.drivername != "postgresql+psycopg"
+        or database_url.host not in {"localhost", "127.0.0.1", "::1"}
+        or database_url.port != 5432
+        or database_url.database != "sitara_break_glass_test"
+        or database_url.username != "sitara_break_glass_test"
+        or database_url.password is not None
+        or database_url.query
+    ):
+        pytest.fail("PostgreSQL migration test requires its dedicated local database target")
+
+    engine: Engine | None = None
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = Config(str(backend_dir / "alembic.ini"))
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.setenv("DATABASE_URL", database_url_value)
+    get_settings.cache_clear()
+
+    try:
+        engine = create_engine(database_url)
+        with engine.connect() as connection:
+            identity = connection.execute(
+                text("SELECT current_database(), current_user, current_setting('server_version')")
+            ).one()
+            assert identity[0:2] == ("sitara_break_glass_test", "sitara_break_glass_test")
+            assert identity[2].split(".", maxsplit=1)[0] == "16"
+            assert inspect(connection).get_table_names() == []
+
+        with Session(engine) as session:
+            session.execute(text("SET ROLE pg_monitor"))
+            execution_role = session.execute(
+                text("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user")
+            ).one()
+            assert execution_role == ("pg_monitor", False)
+            fingerprint = read_database_fingerprint(session)
+            session.rollback()
+        assert fingerprint.database_name == "sitara_break_glass_test"
+        assert fingerprint.database_user == "pg_monitor"
+        assert fingerprint.server_port == 5432
+        assert fingerprint.system_identifier.isdigit()
+
+        command.upgrade(config, "0032_optional_minutes_agenda")
+        command.upgrade(config, "head")
+        command.downgrade(config, "0032_optional_minutes_agenda")
+        command.upgrade(config, "head")
+
+        with Session(engine) as session:
+            target = User(
+                email="synthetic-break-glass-pg@example.test",
+                full_name="Synthetic PostgreSQL Migration Target",
+                password_hash="synthetic-test-only",
+                is_active=True,
+            )
+            session.add(target)
+            session.flush()
+            session.add(
+                AuditEvent(
+                    actor_user_id=None,
+                    actor_roles=[],
+                    actor_type="SYSTEM",
+                    action="user.password_recovered",
+                    object_type="user",
+                    object_id=target.id,
+                    result="SUCCEEDED",
+                    before_values={"must_change_password": "false"},
+                    after_values={
+                        "must_change_password": "true",
+                        "reason": "Synthetic PostgreSQL migration test",
+                    },
+                )
+            )
+            session.commit()
+
+        with Session(engine) as session:
+            target = session.scalar(
+                text("SELECT id FROM users WHERE email = :email"),
+                {"email": "synthetic-break-glass-pg@example.test"},
+            )
+            assert target is not None
+            invalid_event = AuditEvent(
+                actor_user_id=target,
+                actor_roles=["SUPER_ADMIN"],
+                actor_type="USER",
+                action="user.password_recovered",
+                object_type="user",
+                object_id=target,
+                result="SUCCEEDED",
+                before_values={"must_change_password": "false"},
+                after_values={
+                    "must_change_password": "true",
+                    "reason": "Synthetic PostgreSQL migration test",
+                },
+            )
+            session.add(invalid_event)
+            with pytest.raises(IntegrityError) as error:
+                session.flush()
+            assert (
+                getattr(getattr(error.value.orig, "diag", None), "constraint_name", None)
+                == "ck_audit_events_recovery_actor"
+            )
+            session.rollback()
+
+        with pytest.raises(
+            RuntimeError,
+            match="Cannot downgrade while Super Admin recovery audit events exist",
+        ):
+            command.downgrade(config, "0032_optional_minutes_agenda")
+
+        with engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0033_break_glass_recovery"
+            )
+    finally:
+        if engine is not None:
+            engine.dispose()
         get_settings.cache_clear()
 
 
@@ -1833,7 +2205,7 @@ def test_evidence_quarantine_migration_backfills_existing_files(
             ).scalar_one()
 
         assert scan_event == (1, "PENDING")
-        assert migration_head == "0030_action_item_status_audit"
+        assert migration_head == "0033_break_glass_recovery"
     finally:
         engine.dispose()
         get_settings.cache_clear()
@@ -2472,7 +2844,7 @@ def test_structured_minutes_migration_preserves_legacy_text_and_bound_review(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
 
-        assert migration_head == "0030_action_item_status_audit"
+        assert migration_head == "0033_break_glass_recovery"
         assert (revision.format_version, revision.content) == (1, original_text)
         assert (review.minutes_revision_id, review.result) == (revision_id, "VALID")
         assert {

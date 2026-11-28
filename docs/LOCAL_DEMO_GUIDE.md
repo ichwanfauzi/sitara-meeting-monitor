@@ -7,7 +7,7 @@ Panduan ini menyiapkan demo di komputer lokal. Gunakan hanya data sintetis; jang
 - Frontend tersedia di `http://127.0.0.1:5173/`.
 - API lokal merespons `http://127.0.0.1:8000/api/v1/health`.
 - Database yang dipakai saat panduan ini diverifikasi adalah `sitara_dev`, dengan migrasi `0026_notification_email_delivery`; ini adalah snapshot saat panduan dibuat, bukan status migrasi terbaru.
-- Source saat ini memerlukan migration head `0030_action_item_status_audit`, termasuk migrasi `0027` sampai `0030`. Terapkan ke database lokal setelah memastikan targetnya `sitara_dev` sebelum mencoba fitur PIC pendukung di notulensi.
+- Source saat ini memerlukan migration head `0033_break_glass_recovery`, termasuk migrasi `0027` sampai `0033`. Terapkan ke database lokal setelah memastikan targetnya `sitara_dev` sebelum mencoba fitur PIC pendukung di notulensi.
 - Sudah ada dua rapat sintetis:
   - `DEMO-RAPIM-2026-11-01` — Monitoring Program Prioritas Semester Genap.
   - `DEMO-RAPIM-2026-11-02` — Koordinasi Kemitraan dan Komunikasi Internal.
@@ -84,3 +84,59 @@ Email notifikasi saat ini aktif. Jangan membuat atau mengedit tugas, mengubah st
 ## Batasan
 
 Demo ini berjalan hanya di komputer lokal dan tidak dapat diakses atasan dari internet. Ini bukan deployment production; kesiapan migrasi production, backup/restore, dan deployment belum diverifikasi.
+
+## Pemulihan Super Admin (break-glass)
+
+CLI ini hanya untuk pemulihan satu akun Super Admin aktif yang sudah ada pada
+database disposable Stage 4.4. Ini bukan endpoint HTTP, bukan seed, dan tidak
+membuat akun atau mengubah role. CLI menolak selain `APP_ENV=testing` dan
+memverifikasi fingerprint dari koneksi database aktual melalui session factory
+aplikasi:
+
+- Database `sitara-stage44-e7761be7_test`, role `sitara_stage44`.
+- Server `192.168.128.2:5432`, PostgreSQL `16.15`.
+- PostgreSQL system identifier `7712941118774767650`.
+
+Jalankan hanya setelah mendapat otorisasi operator yang sesuai, dari terminal
+lokal interaktif. Pada setup container, gunakan hanya container API Stage 4.4
+yang sudah berjalan dan telah memuat versi kode yang ditinjau; jangan
+menjalankan `compose up/run` atau membangun ulang environment untuk membuat
+target baru. Contoh untuk container yang telah diverifikasi:
+
+```powershell
+docker exec -it sitara-stage44-e7761be7-api-1 python -m app.break_glass_recovery
+```
+
+Jika CLI belum tersedia di image API yang disetujui, berhenti dan minta
+persetujuan terpisah untuk memperbarui image; jangan menjalankan migration atau
+menyalakan container sebagai jalan pintas.
+
+Otorisasi operator tidak diverifikasi oleh CLI; aktor event aplikasi tetap
+`SYSTEM` dan bukan identitas manusia yang menjalankannya. Sebelum recovery,
+otorisasi harus diberikan melalui proses terpisah, akses `docker exec` dan
+kredensial database dibatasi sementara kepada operator yang disetujui, dan
+operator wajib mencatat identitasnya, referensi persetujuan/tiket, target,
+alasan, waktu, dan hasil pada audit operasional eksternal yang access-controlled.
+Jangan catat password sementara, hash, token, atau secret. Jika kontrol akses
+atau pencatatan eksternal tersebut tidak tersedia, jangan jalankan recovery.
+
+Pastikan output tidak diarahkan ke file, pipeline, atau sistem logging.
+Operator memasukkan email akun target, alasan pemulihan non-secret, lalu mengetik tepat
+`RECOVER <email>` untuk mengonfirmasi. CLI menampilkan environment, fingerprint
+database, dan akun sebelum meminta konfirmasi. Tidak ada opsi CLI untuk melewati
+guard.
+
+Setelah transaksi password dan audit berhasil commit, CLI menampilkan password
+sementara satu kali pada terminal. Password memakai hash SITARA, tidak masuk
+argumen, environment, file, log, atau audit metadata, dan mewajibkan perubahan
+saat login. Semua sesi aktif akun target dicabut pada transaksi yang sama.
+Audit event `user.password_recovered` mencatat aktor `SYSTEM`, target, alasan,
+dan waktu kejadian tanpa password atau hash.
+
+Jika validasi, update, audit, atau commit gagal, transaksi dibatalkan dan CLI
+tidak menampilkan password sementara. Jika terminal terputus sesudah commit
+sehingga password tidak dapat dibaca, jangan mencari password di log atau file;
+otorisasi ulang lalu jalankan pemulihan baru, yang akan mengganti password lagi
+dan mencabut seluruh sesi aktif. Setelah login, segera tetapkan password baru
+dan verifikasi bahwa sesi lama tidak berlaku. CLI tidak dijalankan pada tahap
+implementasi atau pengujian fitur ini.

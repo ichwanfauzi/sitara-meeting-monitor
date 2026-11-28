@@ -27,7 +27,7 @@ from app.models import meeting as meeting_models
 from app.models.auth import Role, User
 from app.models.organization import OrganizationUnit, ReportingLine, UserUnitMembership
 
-LATEST_MIGRATION = "0031_super_admin_account_management"
+LATEST_MIGRATION = "0033_break_glass_recovery"
 UNIT_CODE = "REKTORAT"
 UNIT_NAME = "Rektorat ITPLN"
 DEMO_UNIT_CODE = "SITARA-DEMO"

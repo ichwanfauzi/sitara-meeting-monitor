@@ -53,9 +53,7 @@ def is_active_action_manager(session: Session, user: User) -> bool:
     if not _active_user(session, user.id):
         return False
     roles = _role_codes(session, user.id)
-    return roles.isdisjoint({SUPER_ADMIN_ROLE, PIC_ROLE}) and bool(
-        roles.intersection(ACTION_ITEM_MANAGER_ROLES)
-    )
+    return SUPER_ADMIN_ROLE not in roles and bool(roles.intersection(ACTION_ITEM_MANAGER_ROLES))
 
 
 def has_active_unit_membership(
@@ -188,7 +186,7 @@ def can_access_task_scope(
     roles = _role_codes(session, actor.id)
     if SUPER_ADMIN_ROLE in roles:
         return False
-    if roles.intersection(ACTION_ITEM_MANAGER_ROLES) and PIC_ROLE not in roles:
+    if roles.intersection(ACTION_ITEM_MANAGER_ROLES):
         return True
 
     assigned_pic_ids = {
@@ -196,8 +194,6 @@ def can_access_task_scope(
     }
     if actor.id in assigned_pic_ids:
         return True
-    if PIC_ROLE in roles:
-        return False
     if not has_active_unit_membership(session, actor.id, at=at):
         return False
 
@@ -253,16 +249,10 @@ def assignable_pic_user_ids(
         .join(Role, Role.id == user_roles.c.role_id)
         .where(Role.role_code == SUPER_ADMIN_ROLE)
     )
-    now = _effective_at(at)
     statement = (
         select(User.id)
-        .join(UserUnitMembership, UserUnitMembership.user_id == User.id)
-        .join(OrganizationUnit, OrganizationUnit.id == UserUnitMembership.unit_id)
         .where(
             User.is_active.is_(True),
-            OrganizationUnit.is_active.is_(True),
-            UserUnitMembership.valid_from <= now,
-            (UserUnitMembership.valid_until.is_(None)) | (UserUnitMembership.valid_until > now),
             User.id.in_(core_roster_users),
             ~User.id.in_(super_admin_users),
         )

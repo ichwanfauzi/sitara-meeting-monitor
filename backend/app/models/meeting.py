@@ -327,7 +327,7 @@ class MinutesDiscussion(Base):
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     meeting_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     minutes_revision_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    agenda_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    agenda_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     discussion_number: Mapped[int] = mapped_column(Integer, nullable=False)
     subject: Mapped[str | None] = mapped_column(String(500))
     content: Mapped[str] = mapped_column(Text, nullable=False)
@@ -636,6 +636,7 @@ class MeetingExternalParticipant(Base):
             "length(trim(participant_name)) > 0",
             name="ck_meeting_external_participants_name_not_blank",
         ),
+        Index("ix_meeting_external_participants_meeting_id", "meeting_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)

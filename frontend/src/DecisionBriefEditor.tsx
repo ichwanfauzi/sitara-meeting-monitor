@@ -140,7 +140,7 @@ function rowsForBrief(
       const sourceDecision = sourceDecisions.get(briefDecision.decision_id);
       return {
         id: briefDecision.decision_id,
-        agendaTitle: briefDecision.source_agenda_title,
+        agendaTitle: briefDecision.source_agenda_title ?? 'Tanpa agenda',
         discussionSubject: briefDecision.source_discussion_subject,
         briefText: briefDecision.brief_text ?? '',
         picSuggestion: sourceDecision?.pic_suggestion ?? null,
@@ -254,10 +254,12 @@ function DecisionBriefEditor({ authenticatedUser, targetMeetingId }: DecisionBri
   const lastPrefilledSource = useRef<string | null>(null);
 
   const selectedMeeting = meetings.find((meeting) => meeting.id === selectedMeetingId) ?? null;
-  const canCreate = Boolean(canCreateDecisionBrief(authenticatedUser) && selectedMeeting);
-  const canEdit = Boolean(canCreate && selectedMeeting?.status !== 'ARCHIVED');
+  const canCreate = Boolean(
+    canCreateDecisionBrief(authenticatedUser) && selectedMeeting?.status === 'LIVE',
+  );
+  const canEdit = canCreate;
   const canReview = Boolean(
-    canReviewDecisionBrief(authenticatedUser) && selectedMeeting?.status !== 'ARCHIVED',
+    canReviewDecisionBrief(authenticatedUser) && selectedMeeting?.status === 'LIVE',
   );
   const activeRevision = useMemo(() => activeRevisionOf(revisions), [revisions]);
   const activeSourceBrief = useMemo(
@@ -271,7 +273,7 @@ function DecisionBriefEditor({ authenticatedUser, targetMeetingId }: DecisionBri
       const agenda = selectedMeeting.agendas.find((item) => item.id === discussion.agenda_id);
       return discussion.decisions.map((decision) => ({
         decision,
-        agendaTitle: agenda?.title ?? 'Agenda sumber',
+        agendaTitle: agenda?.title ?? 'Tanpa agenda',
         discussionSubject: discussion.subject,
       }));
     });
@@ -419,6 +421,7 @@ function DecisionBriefEditor({ authenticatedUser, targetMeetingId }: DecisionBri
       setSuccessMessage(messages[action]);
     } catch (error: unknown) {
       if (error instanceof ApiError && error.status === 409) {
+        setErrorMessage(errorMessageOf(error));
         try {
           await refreshSourceAndHistory();
         } catch (refreshError: unknown) {
@@ -591,8 +594,11 @@ function DecisionBriefEditor({ authenticatedUser, targetMeetingId }: DecisionBri
         </section>
       )}
 
-      {selectedMeeting?.status === 'ARCHIVED' && (
-        <p className="minutes-readonly-note">Rapat arsip · hanya dapat dilihat dan dicetak.</p>
+      {selectedMeeting && ['FINAL', 'ARCHIVED'].includes(selectedMeeting.status) && (
+        <p className="minutes-readonly-note">
+          Rapat {selectedMeeting.status === 'FINAL' ? 'final' : 'arsip'} · hanya dapat dilihat dan
+          dicetak.
+        </p>
       )}
 
       {dataLoading ? (
@@ -607,9 +613,13 @@ function DecisionBriefEditor({ authenticatedUser, targetMeetingId }: DecisionBri
               {!activeRevision && <p>Rapat ini belum memiliki notulensi.</p>}
             </div>
 
-            {!canEdit && !canReview && selectedMeeting?.status !== 'ARCHIVED' && (
-              <p className="minutes-readonly-note">Akun ini hanya dapat membaca Decision Brief.</p>
-            )}
+            {!canEdit &&
+              !canReview &&
+              !['FINAL', 'ARCHIVED'].includes(selectedMeeting?.status ?? '') && (
+                <p className="minutes-readonly-note">
+                  Akun ini hanya dapat membaca Decision Brief.
+                </p>
+              )}
             {activeRevision?.format_version === 1 && (
               <p className="minutes-readonly-note">
                 Catatan lama tersedia, tetapi belum memiliki keputusan terstruktur untuk dipilih
@@ -703,7 +713,7 @@ function DecisionBriefEditor({ authenticatedUser, targetMeetingId }: DecisionBri
                   />
                 </article>
                 {(canEdit || canReview) &&
-                  selectedMeeting?.status === 'FINAL' &&
+                  selectedMeeting?.status === 'LIVE' &&
                   ['DRAFT', 'WITHDRAWN'].includes(activeSourceBrief.approval_state) && (
                     <button
                       className="button button--primary"

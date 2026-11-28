@@ -20,6 +20,7 @@ from app.core.roles import (
     SUPER_ADMIN_ROLE,
     VICE_RECTOR_ROLE,
 )
+from app.models.action_item import ActionItem, ActionItemStatus
 from app.models.auth import User
 from app.models.meeting import (
     Agenda,
@@ -80,6 +81,14 @@ class InvalidMeetingTransition(Exception):
 
 class MinutesReviewRequired(Exception):
     """Raised when the latest minutes review is missing or invalid."""
+
+
+class LegacyMinutesRevisionRequiresRestructuring(Exception):
+    """Raised when legacy minutes need a structured revision before finalization."""
+
+
+class DecisionBriefApprovalRequired(Exception):
+    """Raised when an active decision brief is missing approval at finalization."""
 
 
 class MeetingNotLiveForMinutesReview(Exception):
@@ -234,7 +243,7 @@ def can_read_minutes(user: User, meeting: Meeting) -> bool:
 
 
 def can_edit_minutes(user: User, meeting: Meeting) -> bool:
-    """Any authorized core user may append a minutes revision while the meeting is LIVE."""
+    """Authorized meeting editors may append a minutes revision while the meeting is LIVE."""
     roles = user_role_codes(user)
     if roles & {SUPER_ADMIN_ROLE, PIC_ROLE}:
         return False
@@ -1051,7 +1060,11 @@ def create_minutes_revision(
         raise MinutesRevisionConflict
 
     if data.format_version == 2:
-        agenda_ids = {discussion.agenda_id for discussion in data.discussions}
+        agenda_ids = {
+            discussion.agenda_id
+            for discussion in data.discussions
+            if discussion.agenda_id is not None
+        }
         if agenda_ids:
             matching_agenda_ids = set(
                 session.scalars(
@@ -1077,7 +1090,7 @@ def create_minutes_revision(
     discussion_rows: list[MinutesDiscussion] = []
     decision_rows: list[MinutesDecision] = []
     if data.format_version == 2:
-        discussion_numbers: dict[UUID, int] = {}
+        discussion_numbers: dict[UUID | None, int] = {}
         for discussion in data.discussions:
             discussion_number = discussion_numbers.get(discussion.agenda_id, 0) + 1
             discussion_numbers[discussion.agenda_id] = discussion_number
@@ -1161,7 +1174,7 @@ def create_decision_brief_version(
     )
     if meeting is None:
         raise InvalidMeetingReference
-    if meeting.status is MeetingStatus.ARCHIVED:
+    if meeting.status is not MeetingStatus.LIVE:
         session.rollback()
         raise MeetingNotEditable
     if not can_create_decision_brief(author, meeting):
@@ -1415,7 +1428,7 @@ def transition_decision_brief_workflow(
     if not actor.is_active or user_role_codes(actor) & {SUPER_ADMIN_ROLE, PIC_ROLE}:
         session.rollback()
         raise DecisionBriefWorkflowDenied
-    if meeting.status is MeetingStatus.ARCHIVED:
+    if meeting.status is not MeetingStatus.LIVE:
         session.rollback()
         raise DecisionBriefWorkflowConflict
 
@@ -1480,7 +1493,7 @@ def transition_decision_brief_workflow(
         )
         active_revision = _latest_minutes_revision(session, meeting_id)
         if (
-            meeting.status is not MeetingStatus.FINAL
+            meeting.status is not MeetingStatus.LIVE
             or active_revision is None
             or active_revision.id != version.source_minutes_revision_id
             or latest_review is None
@@ -1647,6 +1660,12 @@ def transition_meeting(
         meeting.started_at = datetime.now(UTC)
     elif from_status is MeetingStatus.LIVE and to_status is MeetingStatus.FINAL:
         latest_revision = _latest_minutes_revision(session, meeting_id)
+        if latest_revision is None:
+            session.rollback()
+            raise MinutesReviewRequired
+        if latest_revision.format_version == 1:
+            session.rollback()
+            raise LegacyMinutesRevisionRequiresRestructuring
         latest_review = session.scalar(
             select(MinutesReview)
             .where(MinutesReview.meeting_id == meeting_id)
@@ -1654,17 +1673,58 @@ def transition_meeting(
             .limit(1)
         )
         if (
-            latest_revision is None
-            or latest_review is None
+            latest_review is None
             or latest_review.result is not MinutesReviewResult.VALID
             or latest_review.minutes_revision_id != latest_revision.id
         ):
             session.rollback()
             raise MinutesReviewRequired
+        decision_count = session.scalar(
+            select(func.count())
+            .select_from(MinutesDecision)
+            .where(
+                MinutesDecision.meeting_id == meeting_id,
+                MinutesDecision.minutes_revision_id == latest_revision.id,
+            )
+        )
+        if decision_count:
+            latest_brief = session.scalar(
+                select(DecisionBriefVersion)
+                .where(
+                    DecisionBriefVersion.meeting_id == meeting_id,
+                    DecisionBriefVersion.source_minutes_revision_id == latest_revision.id,
+                )
+                .order_by(DecisionBriefVersion.version_number.desc())
+                .limit(1)
+            )
+            latest_approval = (
+                session.scalar(
+                    select(DecisionBriefApprovalEvent.event_type)
+                    .where(DecisionBriefApprovalEvent.brief_version_id == latest_brief.id)
+                    .order_by(DecisionBriefApprovalEvent.event_number.desc())
+                    .limit(1)
+                )
+                if latest_brief is not None
+                else None
+            )
+            if latest_approval != DecisionBriefApprovalEventType.APPROVED.value:
+                session.rollback()
+                raise DecisionBriefApprovalRequired
         meeting.finalized_at = datetime.now(UTC)
         meeting.finalized_by_id = actor.id
     elif from_status is MeetingStatus.FINAL and to_status is MeetingStatus.ARCHIVED:
-        pass
+        unfinished_action_item = session.scalar(
+            select(ActionItem.id)
+            .where(
+                ActionItem.meeting_id == meeting_id,
+                ActionItem.deleted_at.is_(None),
+                ActionItem.official_status != ActionItemStatus.SELESAI,
+            )
+            .limit(1)
+        )
+        if unfinished_action_item is not None:
+            session.rollback()
+            raise InvalidMeetingTransition
     else:
         session.rollback()
         raise InvalidMeetingTransition

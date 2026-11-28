@@ -26,7 +26,7 @@ SITARA menggunakan satu sumber data terstruktur. Informasi yang dimasukkan saat 
 
 ## 3. Tujuan produk
 
-- Mencatat notulensi Rapim saat LIVE; pengguna aktif Sekretariat, Manager Legal, Rektor, dan Warek dapat mengedit dengan kontrol konflik revisi.
+- Mencatat notulensi Rapim saat LIVE; pengguna aktif Sekretariat, Manager Legal, dan Warek dapat mengedit dengan kontrol konflik revisi. Rektor memiliki akses baca saja.
 - Mengelola hasil rapat dalam tabel notulensi terstruktur. SITARA tidak merekam atau mengunggah audio; poin yang sudah disiapkan di luar SITARA dimasukkan dan ditinjau manusia sebelum menjadi notulensi resmi. Integrasi AI eksternal belum tersedia.
 - Menjadikan notulen terstruktur sebagai sumber untuk Decision Brief, action item, monitoring, ekspor, dan arsip.
 - Mendukung keputusan yang tidak membutuhkan tindak lanjut tanpa membuat tugas secara otomatis.
@@ -90,13 +90,13 @@ Aktor teknis yang dikelola secara terpisah dari akun operasional Sekretariat. Be
 
 1. Sekretariat, Manager Legal, dan Warek dapat membuat rapat. Nomor rapat dapat diubah kapan saja oleh peran pengelola rapat; perubahan metadata lain hanya saat `DRAFT` atau `LIVE`. Status rapat dikelola Sekretariat atau Manager Legal.
 2. Agenda diberi nomor otomatis. Peserta dapat dipilih dari daftar pengguna aktif atau ditambahkan sebagai peserta lainnya dengan nama saja; peserta lainnya tidak mendapat akun atau akses SITARA. Formulir tidak meminta ID atau status kehadiran. PIC dan PIC pendukung agenda adalah teks usulan.
-3. Saat status rapat `LIVE`, pengguna aktif Sekretariat, Manager Legal, Rektor, dan Warek dapat mengedit isi notulen. Identitas notulis dapat dipilih saat rapat dibuat untuk atribusi, tetapi bukan gerbang hak edit dan tidak ada serah terima notulis. Pengiriman `base_revision_id` mencegah revisi usang menimpa perubahan terbaru.
+3. Saat status rapat `LIVE`, pengguna aktif Sekretariat, Manager Legal, dan Warek dapat mengedit isi notulen; Rektor hanya dapat membacanya. Identitas notulis dapat dipilih saat rapat dibuat untuk atribusi, tetapi bukan gerbang hak edit dan tidak ada serah terima notulis. Pengiriman `base_revision_id` mencegah revisi usang menimpa perubahan terbaru.
 4. Pengguna inti yang menyunting notulen memasukkan agenda, pembahasan, putusan/arahan, PIC yang disarankan, output, dan target penyelesaian.
 5. Untuk setiap putusan, pengguna memilih `apakah_menjadi_action_item` (`Ya`/`Tidak`). `Tidak` berarti putusan tetap disimpan sebagai bagian notulen tetapi tidak membuat tugas. `Ya` memungkinkan pembuatan satu atau lebih action item.
-6. Sekretariat dan Manager Legal dapat membuat tindak lanjut, mengelola metadata/assignment, mengubah status resmi, dan memverifikasi penyelesaian. PIC dipilih dari tujuh pengguna inti aktif (Sekretariat, Manager Legal, Rektor, dan empat Warek) yang memiliki keanggotaan unit aktif; Rektor/Warek dapat menjadi PIC tetapi tidak dapat membuat atau menetapkan tindak lanjut. Tidak ada akun PIC tambahan di roster operasional. Pengguna yang ditetapkan sebagai PIC dapat mengirim progres; PIC dan Super Admin tidak dapat mengubah status resmi atau mewarisi kewenangan pengelola pada akun campuran. Unit penanggung jawab tugas tidak wajib; data unit yang sudah tercatat tetap dipertahankan. PIC akun memilih unit asal dari keanggotaannya; PIC nama bebas tetap dapat digunakan tanpa unit asal terverifikasi. Alasan assignment bersifat opsional dan tidak dimasukkan ke audit umum. Tindak lanjut dapat terhubung ke disposisi hanya jika sumber putusan dan revisinya sama.
+6. Sekretariat dan Manager Legal dapat membuat tindak lanjut, mengelola metadata/assignment, mengubah status resmi, dan memverifikasi penyelesaian. PIC akun dipilih dari pengguna inti aktif (Sekretariat, Manager Legal, Rektor, dan empat Warek) atau dicatat sebagai nama bebas; unit asal dan alasan assignment tidak wajib. Rektor/Warek dapat menjadi PIC tetapi tidak dapat membuat atau menetapkan tindak lanjut. Pengguna hanya dapat mengirim progres dan bukti untuk Action Item dengan assignment aktif; reporting scope saja tidak cukup. Assignment tidak mengubah status resmi. Hak status tetap mengikuti role Sekretariat/Manager Legal, termasuk jika pengguna ditugaskan; Super Admin tetap dikecualikan. Unit penanggung jawab tugas tidak wajib dan nilai lama tetap dipertahankan. Tindak lanjut dapat terhubung ke disposisi hanya jika sumber putusan dan revisinya sama.
 7. Setiap putusan sumber dicantumkan pada Decision Brief yang terhubung ke rapat dan revisi notulensi yang tepat. Ringkasan editorial tidak menggantikan notulensi.
 8. SITARA tidak menerima atau mengunggah rekaman rapat. Integrasi AI eksternal memerlukan persetujuan institusi; hasil yang dimasukkan ke SITARA tetap harus diperiksa manusia.
-9. PIC yang memiliki akses dapat mengirim update progres, catatan, kendala, serta bukti. Update tidak otomatis mengubah status resmi.
+9. Pengguna dengan assignment aktif dapat mengirim update progres, catatan, kendala, serta bukti. Update tidak otomatis mengubah status resmi.
 10. Sekretariat atau Manager Legal memeriksa pengajuan penyelesaian. Jika bukti perlu diperbaiki, mereka mencatat alasan dan status yang sesuai. Jika hasil diverifikasi, mereka menetapkan status `SELESAI`.
 11. Dokumen final, bukti dan catatan tindak lanjut masuk repositori dengan hak akses tetap berlaku.
 12. Dashboard dan laporan menghitung data dari sumber terstruktur, bukan angka yang diketik terpisah.
@@ -112,12 +112,12 @@ Prioritas: **P0** = wajib untuk MVP; **P1** = setelah alur inti berjalan; **P2**
 | FR-003 | P0 | Manajemen rapat | Pengguna berwenang dapat membuat, memperbarui metadata, mengelola peserta pengguna, dan mencatat peserta non-pengguna sebagai nama tanpa memberi akses SITARA. |
 | FR-004 | P0 | Nomor rapat | Nomor unik dapat diubah oleh pengelola rapat pada semua status. |
 | FR-005 | P0 | Agenda dan pembahasan | Nomor agenda otomatis; tiap agenda memiliki PIC/PIC pendukung bebas serta beberapa pembahasan dan putusan. |
-| FR-006 | P0 | Edit notulensi saat live | Sekretariat, Manager Legal, Rektor, dan Warek dapat mengedit notulen LIVE; konflik revisi tidak menimpa data terbaru. |
+| FR-006 | P0 | Edit notulensi saat live | Sekretariat, Manager Legal, dan Warek dapat mengedit notulen LIVE; Rektor hanya dapat membaca; konflik revisi tidak menimpa data terbaru. |
 | FR-007 | P0 | Putusan menjadi action item | Untuk setiap putusan tersedia pilihan Ya/Tidak; `Tidak` tidak membuat tugas. |
 | FR-008 | P0 | Penugasan | Action item memiliki PIC utama (akun inti atau nama bebas), PIC pendukung, output, dan tenggat. Hanya Sekretariat dan Manager Legal yang membuat tindak lanjut. |
-| FR-009 | P0 | Status resmi | Sekretariat dan Manager Legal aktif dapat mengubah status resmi; setiap transisi tercatat. PIC dan Super Admin tetap ditolak. |
-| FR-010 | P0 | Pembaruan progres | PIC/pimpinan terkait dapat mengirim update dan kendala tanpa mengubah status resmi. |
-| FR-011 | P0 | Bukti dan verifikasi | PIC dapat mengunggah bukti pada tugas sendiri; Sekretariat atau Manager Legal dapat meninjau dan meminta revisi. |
+| FR-009 | P0 | Status resmi | Sekretariat dan Manager Legal aktif dapat mengubah status resmi, termasuk jika ditugaskan; setiap transisi tercatat. Pengguna tanpa kewenangan pengelola dan Super Admin ditolak. |
+| FR-010 | P0 | Pembaruan progres | Hanya assignee dengan assignment aktif dapat mengirim update/kendala; reporting scope tidak cukup dan progres tidak mengubah status resmi. |
+| FR-011 | P0 | Bukti dan verifikasi | Assignee aktif dapat mengunggah bukti pada tugas yang ditugaskan; Sekretariat atau Manager Legal berwenang meninjau dan meminta revisi. |
 | FR-012 | P0 | Audit log | Perubahan sensitif mencatat pelaku, waktu, objek, tindakan, dan data perubahan yang aman disimpan. |
 | FR-013 | P0 | Decision Brief | Setiap putusan pada notulensi sumber dicantumkan dalam Decision Brief terkait rapat dan revisi yang tepat; draf ditinjau sebelum final. |
 | FR-014 | P1 | Repositori | Halaman awal Repository hanya menampilkan daftar rapat FINAL/ARCHIVED. Setelah rapat dipilih, tampilkan agenda, notulensi, Decision Brief, dan tindak lanjut yang terkait sesuai akses pengguna. |
@@ -130,23 +130,24 @@ Prioritas: **P0** = wajib untuk MVP; **P1** = setelah alur inti berjalan; **P2**
 
 ## 8. Aturan bisnis wajib
 
-1. Peran resmi mencakup `SUPER_ADMIN`, `SEKRETARIAT`, `MANAGER_LEGAL`, `REKTOR`, `WAREK`, dan `PIC`.
+1. Role akun mencakup `SUPER_ADMIN`, `SEKRETARIAT`, `MANAGER_LEGAL`, `REKTOR`, `WAREK`, serta role pembatas konten lama `PIC`; PIC Action Item ditentukan oleh assignment aktif, bukan role tersebut.
 2. Super Admin dan Sekretariat adalah identitas peran yang berbeda.
 3. Pengguna aktif Sekretariat, Manager Legal, Rektor, dan Warek dapat membaca semua metadata Rapim, notulen penuh, dan Decision Brief. PIC dan Super Admin tidak mendapatkannya, termasuk melalui URL langsung, API, ID yang dimanipulasi, pencarian, ekspor, atau URL penyimpanan; batas ini tetap berlaku pada akun campuran.
-4. Saat rapat berstatus LIVE, Sekretariat, Manager Legal, Rektor, dan Warek dapat mengedit notulen. Hak edit diperiksa backend; revisi usang ditolak melalui kontrol versi. Hak ini tidak memperluas kewenangan mengubah metadata rapat.
-5. Status resmi tugas hanya boleh diubah oleh pengguna Sekretariat atau Manager Legal yang berwenang. Pembatasan berlaku di API dan perlu didukung kontrol database yang sesuai.
+4. Saat rapat berstatus LIVE, Sekretariat, Manager Legal, dan Warek dapat mengedit notulen; Rektor hanya dapat membaca. Hak edit diperiksa backend; revisi usang ditolak melalui kontrol versi. Hak ini tidak memperluas kewenangan mengubah metadata rapat.
+5. Status resmi tugas hanya boleh diubah oleh pengguna Sekretariat atau Manager Legal yang berwenang, termasuk jika mereka juga ditugaskan sebagai PIC. Assignment saja tidak memberi hak status. Pembatasan berlaku di API dan perlu didukung kontrol database yang sesuai.
 6. Lima status resmi: `BELUM_DIMULAI`, `BERPROSES`, `TERKENDALA`, `MENUNGGU_ACC`, `SELESAI`.
 7. `SELESAI` hanya boleh ditetapkan setelah hasil diverifikasi oleh Sekretariat atau Manager Legal dan record verifikasi disimpan.
 8. Putusan yang tidak menjadi action item tetap tersimpan di notulen dan tidak membuat tugas.
 9. Satu putusan boleh menghasilkan beberapa action item; setiap tugas dapat memiliki satu PIC utama aktif dan satu atau lebih PIC pendukung.
-10. Hanya Sekretariat dan Manager Legal aktif tanpa `SUPER_ADMIN` dapat membuat atau mengelola tindak lanjut. PIC utama/pendukung dipilih dari pengguna inti aktif atau dicatat sebagai nama bebas; jangan mewajibkan unit atau alasan penugasan. Mereka dapat mengedit atau mengeluarkan tugas aktif dari daftar; penghapusan bersifat lunak dan mempertahankan assignment, progres, status, bukti, serta audit. Tugas `SELESAI` hanya dibaca dari Repository.
+10. Hanya Sekretariat dan Manager Legal aktif tanpa `SUPER_ADMIN` dapat membuat atau mengelola tindak lanjut. PIC utama/pendukung dipilih dari pengguna inti aktif atau dicatat sebagai nama bebas; jangan mewajibkan unit atau alasan penugasan. Hanya assignee berakun dengan assignment aktif dapat melapor/mengunggah bukti; assignment tidak memberi hak status. Pengelola role Sekretariat/Manager Legal tetap dapat mengubah status meski ditugaskan. Penghapusan bersifat lunak dan mempertahankan assignment, progres, status, bukti, serta audit. Tugas `SELESAI` hanya dibaca dari Repository.
 11. Nomor rapat dapat diperbarui oleh Sekretariat, Manager Legal, dan Warek pada setiap status dengan kontrol versi dan audit. Status rapat dikelola Sekretariat atau Manager Legal.
 12. Dokumen bersifat privat secara default. `storage_key` tidak boleh dikirim ke klien yang tidak berwenang.
 13. Finalisasi/revisi dokumen harus mempertahankan versi dan riwayat. Dokumen resmi tidak boleh diam-diam ditimpa.
-14. Setiap pemeriksaan notulensi mengacu pada satu revisi tertentu. Revisi baru membuat pemeriksaan lama tidak berlaku untuk finalisasi; hanya pemeriksaan terbaru yang `VALID` pada revisi aktif yang dapat memenuhi syarat `LIVE → FINAL`.
+14. Setiap pemeriksaan notulensi mengacu pada satu revisi tertentu. Revisi baru membuat pemeriksaan lama tidak berlaku untuk finalisasi; hanya pemeriksaan terbaru yang `VALID` pada revisi aktif yang dapat memenuhi syarat `LIVE → FINAL`. Revisi aktif format v1 tidak dapat difinalisasi; Sekretariat harus meninjau teks lama dan menyimpan hasilnya sebagai revisi v2 baru tanpa mengubah revisi historis.
 14. Setiap ekspor dokumen terbatas harus melalui pemeriksaan akses dan dicatat pada audit log.
 15. Tidak ada aksi AI yang boleh mengubah status tugas atau mengesahkan dokumen secara otomatis.
-16. Decision Brief hanya dapat diajukan setelah rapat `FINAL` dan notulensi sumber memiliki review `VALID`. Pengguna aktif dalam cakupan rapat dengan role Sekretariat, Manager Legal, Rektor, atau Warek dapat menyetujui/menolak versi yang diajukan, tetapi tidak dapat meninjau versi yang dibuatnya sendiri. PIC dan Super Admin tidak berwenang.
+16. Decision Brief dibuat, diajukan, dan disetujui saat rapat `LIVE`; pengajuan mensyaratkan review `VALID` untuk revisi sumber yang tepat. Jika revisi aktif memiliki putusan, versi Decision Brief terbaru yang terkait revisi itu harus berstatus `APPROVED` sebelum `LIVE → FINAL`. Tanpa putusan, Decision Brief tidak diwajibkan. Pengguna aktif dalam cakupan rapat dengan role Sekretariat, Manager Legal, Rektor, atau Warek dapat menyetujui/menolak versi yang diajukan, tetapi tidak dapat meninjau versi yang dibuatnya sendiri. PIC dan Super Admin tidak berwenang.
+17. Saat `FINAL`, notulensi dan Decision Brief dikunci untuk mutasi, sementara progres dan status Action Item tetap dapat dikelola sesuai kewenangan yang berlaku. `FINAL → ARCHIVED` hanya diizinkan jika seluruh Action Item aktif berstatus `SELESAI`; setelah `ARCHIVED`, rapat dan seluruh data bisnisnya hanya-baca.
 17. Peserta rapat yang bukan pengguna SITARA dicatat sebagai nama eksternal terpisah dari akun pengguna; catatan ini tidak membuat akun, peran, atau akses aplikasi.
 
 ## 9. Model status tugas
@@ -234,11 +235,11 @@ MVP bisa dipertimbangkan selesai bila alur berikut berhasil diuji pada lingkunga
 
 1. Pengguna berwenang login dan mendapat akses sesuai peran.
 2. Rapat dengan nomor, agenda bernomor otomatis, pembahasan, dan putusan dapat dibuat.
-3. Sesi LIVE mengizinkan pengguna aktif Sekretariat, Manager Legal, Rektor, dan Warek mengedit notulen dengan kontrol revisi; PIC dan Super Admin tetap ditolak.
+3. Sesi LIVE mengizinkan pengguna aktif Sekretariat, Manager Legal, dan Warek mengedit notulen dengan kontrol revisi; Rektor hanya dapat membaca; PIC dan Super Admin tetap ditolak dari konten penuh.
 4. Putusan dapat ditandai sebagai action item atau bukan; satu putusan dapat menghasilkan beberapa tugas.
 5. Tugas memiliki PIC utama/pendukung, output, target, dan riwayat progres.
-6. PIC tidak dapat membaca notulen lengkap atau mengubah status resmi, termasuk lewat request API langsung.
-7. Sekretariat dapat meninjau bukti dan mengubah status resmi dengan jejak audit.
+6. Assignment saja tidak memberi akses ke notulen lengkap atau wewenang mengubah status resmi melalui API; batas akses Super Admin tetap berlaku.
+7. Sekretariat dan Manager Legal dapat meninjau bukti serta mengubah status resmi dengan jejak audit, termasuk jika ditugaskan.
 8. Test, lint, type check, build dan security scans yang disyaratkan lulus atau memiliki pengecualian yang terdokumentasi.
 9. Backup dan restore database serta file sebagai satu recovery point yang konsisten telah diuji di lingkungan terpisah. Kriteria ini belum terpenuhi sampai uji end-to-end database/file dilakukan; pengujian database saja tidak cukup.
 10. Template ekspor notulen/Decision Brief telah divalidasi terhadap format resmi yang disetujui.
@@ -247,7 +248,7 @@ MVP bisa dipertimbangkan selesai bila alur berikut berhasil diuji pada lingkunga
 
 - Daftar PIC dan struktur organisasi lengkap belum tersedia; sistem harus mendukung konfigurasi unit dan garis pelaporan. Untuk demo/test terisolasi saja, PIC A/B/C sintetis dan unit sementara boleh dipakai; data ini bukan roster organisasi atau konfigurasi production.
 - Nomor agenda dihasilkan otomatis; nomor rapat dapat diubah kapan saja oleh Sekretariat, Manager Legal, dan Warek. Blok pengesahan notulen tetap menunggu template resmi.
-- Identitas notulis opsional disimpan per rapat untuk atribusi. Identitas tersebut tidak membatasi siapa yang boleh menyunting notulensi saat LIVE.
+- Identitas notulis opsional disimpan per rapat untuk atribusi, bukan sebagai gerbang edit. Saat LIVE, hak edit tetap terbatas pada Sekretariat, Manager Legal, dan Warek; Rektor baca-saja.
 - Decision Brief wajib mencakup setiap putusan dari revisi sumbernya. Status rapat tetap dikelola Sekretariat; panel siklus rapat tidak ditampilkan.
 - Integrasi AI/ChatGPT belum diputuskan. SITARA belum mengirim konten rapat ke layanan eksternal; persetujuan institusi, autentikasi, dan kebijakan data harus ditetapkan sebelum integrasi dibuat.
 - Perlu ditetapkan apakah distribusi H+1 adalah target internal wajib atau target operasional.

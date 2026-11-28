@@ -31,7 +31,8 @@ class AuditEvent(Base):
             "'disposition.created', 'action_item.created', 'action_item.assignment_changed', "
             "'action_item.status_changed', 'action_item.updated', 'action_item.deleted', "
             "'user.created', 'user.updated', 'user.deactivated', 'user.reactivated', "
-            "'user.password_reset', 'user.password_changed', 'user.provisioned')",
+            "'user.password_reset', 'user.password_changed', 'user.password_recovered', "
+            "'user.provisioned')",
             name="ck_audit_events_action",
         ),
         CheckConstraint(
@@ -56,8 +57,14 @@ class AuditEvent(Base):
             "AND object_type = 'action_item') OR "
             "(action IN ('user.created', 'user.updated', 'user.deactivated', "
             "'user.reactivated', 'user.password_reset', 'user.password_changed', "
+            "'user.password_recovered', "
             "'user.provisioned') AND object_type = 'user')",
             name="ck_audit_events_action_object_pair",
+        ),
+        CheckConstraint(
+            "(action != 'user.password_recovered') OR "
+            "(actor_type = 'SYSTEM' AND actor_user_id IS NULL)",
+            name="ck_audit_events_recovery_actor",
         ),
         CheckConstraint(
             "(actor_type = 'USER' AND actor_user_id IS NOT NULL) OR "

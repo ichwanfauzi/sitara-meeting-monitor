@@ -23,6 +23,7 @@ from app.models.action_item import (
     ActionItemStatus,
     ActionItemStatusHistory,
     CompletionVerification,
+    ProgressUpdate,
 )
 from app.models.audit import AuditEvent
 from app.models.auth import Role, User
@@ -75,7 +76,7 @@ def action_item_context() -> Iterator[tuple[Session, dict[str, User], dict[str, 
         if (
             current_database != "sitara_clamav_e2e"
             or current_user != "sitara_e2e"
-            or migration_head != "0020_minutes_pic_suggestion"
+            or migration_head != "0033_break_glass_recovery"
         ):
             engine.dispose()
             pytest.fail(
@@ -113,7 +114,7 @@ def action_item_context() -> Iterator[tuple[Session, dict[str, User], dict[str, 
         "pic_main": ("WAREK", "PIC"),
         "pic_support": ("WAREK", "PIC"),
         "pic_unassigned": ("PIC",),
-        "pic_no_membership": ("PIC",),
+        "pic_no_membership": ("WAREK",),
         "rector": ("REKTOR",),
         "warek": ("WAREK",),
         "other_rector": ("REKTOR",),
@@ -459,6 +460,29 @@ def test_action_item_creation_does_not_require_a_responsible_unit(
     assert persisted_item.responsible_unit_id is None
 
 
+def test_action_item_creation_allows_active_core_pic_without_membership_or_origin_unit(
+    action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
+) -> None:
+    session, users, refs = action_item_context
+    payload = _task_payload(
+        refs,
+        main_pic_user_id=str(users["pic_no_membership"].id),
+        main_pic_origin_unit_id=None,
+    )
+
+    with TestClient(app) as client:
+        _login(client, users["secretariat"])
+        response = client.post("/api/v1/action-items", json=payload)
+
+    assert response.status_code == 201, response.text
+    assignment = response.json()["active_assignments"][0]
+    assert assignment["assignee_user_id"] == str(users["pic_no_membership"].id)
+    assert assignment["pic_origin_unit"] is None
+    persisted_assignment = session.get(ActionItemAssignment, UUID(assignment["id"]))
+    assert persisted_assignment is not None
+    assert persisted_assignment.pic_origin_unit_id is None
+
+
 def test_action_item_creation_rejects_units_not_active_for_their_purpose(
     action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
 ) -> None:
@@ -597,8 +621,7 @@ def test_operational_managers_may_select_any_official_status_and_each_change_is_
         ("TERKENDALA", "BELUM_DIMULAI"),
     }
     assert all(
-        event.actor_roles == [users[operator_name].roles[0].role_code]
-        for event in audit_events
+        event.actor_roles == [users[operator_name].roles[0].role_code] for event in audit_events
     )
     assert all(event.correlation_id is not None for event in audit_events)
 
@@ -672,7 +695,7 @@ def test_completion_request_must_be_reviewed_by_operational_manager_and_preserve
     _, users, refs = action_item_context
     with TestClient(app) as client:
         _login(client, users[operator_name])
-        created = _create_task(client, refs, users["pic_main"])
+        created = _create_task(client, refs, users["warek"])
         client.cookies.clear()
         client.headers.clear()
         _login(client, users["warek"])
@@ -732,7 +755,6 @@ def test_create_rolls_back_task_assignment_and_initial_status_on_database_failur
         "mixed_admin_secretariat",
         "other_rector",
         "mixed_rector_pic",
-        "mixed_manager_pic",
     ],
 )
 def test_only_meeting_leaders_and_secretariat_can_create_action_items(
@@ -957,6 +979,7 @@ def test_action_item_pic_directory_returns_only_assignable_users_in_meeting_scop
             users["pic_support"].full_name,
             users["mixed_rector_pic"].full_name,
             users["mixed_manager_pic"].full_name,
+            users["pic_no_membership"].full_name,
         }
         unit = session.get(OrganizationUnit, refs["unit_id"])
         assert unit is not None
@@ -966,6 +989,10 @@ def test_action_item_pic_directory_returns_only_assignable_users_in_meeting_scop
             entry for entry in payload["pics"] if entry["id"] == str(users["pic_main"].id)
         )
         assert main_pic_entry["active_units"] == [expected_unit]
+        no_membership_pic_entry = next(
+            entry for entry in payload["pics"] if entry["id"] == str(users["pic_no_membership"].id)
+        )
+        assert no_membership_pic_entry["active_units"] == []
         multi_membership_pic_entry = next(
             entry for entry in payload["pics"] if entry["id"] == str(users["mixed_rector_pic"].id)
         )
@@ -1400,7 +1427,6 @@ def test_assignment_history_keeps_old_main_and_adds_supporting_pic(
             f"/api/v1/action-items/{created['id']}/assignments",
             json={
                 "assignee_user_id": str(users["pic_no_membership"].id),
-                "pic_origin_unit_id": str(refs["unit_id"]),
                 "assignment_role": "MAIN",
                 "expected_version": 2,
                 "reason": "Perubahan penanggung jawab",
@@ -1408,13 +1434,17 @@ def test_assignment_history_keeps_old_main_and_adds_supporting_pic(
         )
 
     assert supporting.status_code == 201, supporting.text
-    assert replaced.status_code == 422
+    assert replaced.status_code == 201, replaced.text
     history = (
         session.query(ActionItemAssignment).filter_by(action_item_id=UUID(created["id"])).all()
     )
-    assert len(history) == 2
+    assert len(history) == 3
     assert sum(row.ended_at is None and row.assignment_role == "MAIN" for row in history) == 1
     assert sum(row.ended_at is None and row.assignment_role == "SUPPORTING" for row in history) == 1
+    replacement = next(
+        row for row in history if row.assignee_user_id == users["pic_no_membership"].id
+    )
+    assert replacement.pic_origin_unit_id is None
 
 
 def test_secretariat_can_replace_main_and_preserves_assignment_history(
@@ -1694,6 +1724,438 @@ def test_pic_can_report_progress_but_cannot_change_official_status_or_read_unass
     assert session.query(ActionItemStatusHistory).filter_by(action_item_id=task.id).count() == 1
 
 
+def test_final_meeting_can_still_receive_action_item_progress_and_status_updates(
+    action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
+) -> None:
+    session, users, refs = action_item_context
+    with TestClient(app) as client:
+        _login(client, users["secretariat"])
+        created = _create_task(client, refs, users["pic_main"])
+        meeting = session.get(Meeting, refs["meeting_id"])
+        assert meeting is not None
+        meeting.status = MeetingStatus.FINAL
+        meeting.finalized_at = datetime.now(UTC)
+        meeting.finalized_by_id = users["secretariat"].id
+        session.commit()
+
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["pic_main"])
+        progress = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Progres setelah final", "progress_percent": 50},
+        )
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["manager_legal"])
+        status_change = client.patch(
+            f"/api/v1/action-items/{created['id']}/status",
+            json={"expected_version": 1, "to_status": "BERPROSES"},
+        )
+
+    assert progress.status_code == 201, progress.text
+    assert status_change.status_code == 200, status_change.text
+    task = session.get(ActionItem, UUID(created["id"]))
+    assert task is not None and task.official_status == ActionItemStatus.BERPROSES
+
+
+def test_verified_action_item_rejects_mutations_and_preserves_history(
+    action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("ACTION_ITEM_EVIDENCE_STORAGE_PATH", str(tmp_path / "private-evidence"))
+    get_settings.cache_clear()
+    session, users, refs = action_item_context
+    with TestClient(app) as client:
+        _login(client, users["secretariat"])
+        created = _create_task(client, refs, users["pic_main"])
+        support = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments",
+            json={
+                "assignee_user_id": str(users["pic_support"].id),
+                "assignment_role": "SUPPORTING",
+                "expected_version": 1,
+            },
+        )
+        assert support.status_code == 201, support.text
+
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["pic_main"])
+        progress = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Hasil siap diverifikasi", "completion_requested": True},
+        )
+        upload = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates/"
+            f"{progress.json()['id']}/evidence/files",
+            files={"file": ("hasil.pdf", BytesIO(b"%PDF-1.7\n%%EOF"), "application/pdf")},
+        )
+        from app.services.action_items import record_evidence_scan_result
+
+        record_evidence_scan_result(
+            session,
+            UUID(upload.json()["id"]),
+            clean=True,
+            scanner_name="synthetic-test-scanner",
+            scanner_version="1",
+            scanned_sha256=upload.json()["sha256"],
+        )
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["manager_legal"])
+        verified = client.post(
+            f"/api/v1/action-items/{created['id']}/completion-verifications",
+            json={
+                "expected_version": 2,
+                "progress_update_id": progress.json()["id"],
+                "outcome": "VERIFIED",
+            },
+        )
+        assert verified.status_code == 200, verified.text
+
+        action_item_id = UUID(created["id"])
+        task = session.get(ActionItem, action_item_id)
+        assert task is not None
+        assert task.official_status == ActionItemStatus.SELESAI
+        assert task.completed_at is not None
+
+        def current_version() -> int:
+            session.expire_all()
+            current = session.get(ActionItem, action_item_id)
+            assert current is not None
+            return current.version
+
+        progress_id = progress.json()["id"]
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["pic_main"])
+        progress_after_completion = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Progres setelah selesai"},
+        )
+        file_after_completion = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates/{progress_id}/evidence/files",
+            files={"file": ("tambahan.pdf", BytesIO(b"%PDF-1.7\n%%EOF"), "application/pdf")},
+        )
+        link_after_completion = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates/{progress_id}/evidence/links",
+            json={"url": "https://example.test/after-completion"},
+        )
+
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["manager_legal"])
+        assignment_after_completion = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments",
+            json={
+                "assignee_user_id": str(users["pic_no_membership"].id),
+                "assignment_role": "SUPPORTING",
+                "expected_version": current_version(),
+            },
+        )
+        end_assignment_after_completion = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments/{support.json()['id']}/end",
+            json={"expected_version": current_version()},
+        )
+        reopen_after_completion = client.patch(
+            f"/api/v1/action-items/{created['id']}/status",
+            json={
+                "expected_version": current_version(),
+                "to_status": "BERPROSES",
+                "note": "Reopen normal tidak diizinkan",
+            },
+        )
+
+    get_settings.cache_clear()
+    assert progress.status_code == 201, progress.text
+    assert upload.status_code == 201, upload.text
+    assert progress_after_completion.status_code == 409
+    assert file_after_completion.status_code == 409
+    assert link_after_completion.status_code == 409
+    assert assignment_after_completion.status_code == 409
+    assert end_assignment_after_completion.status_code == 409
+    assert reopen_after_completion.status_code == 409
+
+    session.expire_all()
+    task = session.get(ActionItem, action_item_id)
+    assert task is not None
+    assert task.official_status == ActionItemStatus.SELESAI
+    assert task.completed_at is not None
+    assert session.query(ProgressUpdate).filter_by(action_item_id=action_item_id).count() == 1
+    assert session.query(ActionItemEvidence).filter_by(action_item_id=action_item_id).count() == 1
+    assert session.query(ActionItemAssignment).filter_by(action_item_id=action_item_id).count() == 2
+    assert (
+        session.query(ActionItemStatusHistory).filter_by(action_item_id=action_item_id).count() == 2
+    )
+    assert (
+        session.query(CompletionVerification).filter_by(action_item_id=action_item_id).count() == 1
+    )
+    assert session.query(AuditEvent).filter_by(object_id=action_item_id).count() == 3
+
+
+def test_soft_deleted_action_item_rejects_mutations_and_preserves_history(
+    action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
+) -> None:
+    session, users, refs = action_item_context
+    with TestClient(app) as client:
+        _login(client, users["secretariat"])
+        created = _create_task(client, refs, users["pic_main"])
+        support = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments",
+            json={
+                "assignee_user_id": str(users["pic_support"].id),
+                "assignment_role": "SUPPORTING",
+                "expected_version": 1,
+            },
+        )
+        assert support.status_code == 201, support.text
+
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["pic_main"])
+        progress = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Riwayat sebelum penghapusan", "completion_requested": True},
+        )
+        link = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates/"
+            f"{progress.json()['id']}/evidence/links",
+            json={"url": "https://example.test/before-deletion"},
+        )
+        assert progress.status_code == 201, progress.text
+        assert link.status_code == 201, link.text
+
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["secretariat"])
+        deleted = client.delete(
+            f"/api/v1/action-items/{created['id']}?expected_version=2",
+        )
+        assert deleted.status_code == 200, deleted.text
+
+        action_item_id = UUID(created["id"])
+        assignment_snapshot = [
+            (row.id, row.ended_at, row.ended_by_user_id)
+            for row in session.query(ActionItemAssignment)
+            .filter_by(action_item_id=action_item_id)
+            .order_by(ActionItemAssignment.started_at)
+        ]
+        progress_snapshot = (
+            session.query(ProgressUpdate).filter_by(action_item_id=action_item_id).count()
+        )
+        evidence_snapshot = (
+            session.query(ActionItemEvidence).filter_by(action_item_id=action_item_id).count()
+        )
+        status_history_snapshot = (
+            session.query(ActionItemStatusHistory).filter_by(action_item_id=action_item_id).count()
+        )
+        audit_snapshot = session.query(AuditEvent).filter_by(object_id=action_item_id).count()
+
+        def current_version() -> int:
+            session.expire_all()
+            current = session.get(ActionItem, action_item_id)
+            assert current is not None
+            return current.version
+
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["pic_main"])
+        progress_after_deletion = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Tidak boleh ditambahkan"},
+        )
+        file_after_deletion = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates/"
+            f"{progress.json()['id']}/evidence/files",
+            files={"file": ("tambahan.pdf", BytesIO(b"%PDF-1.7\n%%EOF"), "application/pdf")},
+        )
+        link_after_deletion = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates/"
+            f"{progress.json()['id']}/evidence/links",
+            json={"url": "https://example.test/after-deletion"},
+        )
+
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["manager_legal"])
+        update_after_deletion = client.patch(
+            f"/api/v1/action-items/{created['id']}",
+            json={
+                "expected_version": current_version(),
+                "title": "Judul setelah soft-delete",
+                "description": "Tidak boleh diperbarui",
+                "output_expected": None,
+                "due_date": None,
+                "priority": "Penting",
+            },
+        )
+        assignment_after_deletion = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments",
+            json={
+                "assignee_user_id": str(users["pic_no_membership"].id),
+                "assignment_role": "SUPPORTING",
+                "expected_version": current_version(),
+            },
+        )
+        end_assignment_after_deletion = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments/{support.json()['id']}/end",
+            json={"expected_version": current_version()},
+        )
+        status_after_deletion = client.patch(
+            f"/api/v1/action-items/{created['id']}/status",
+            json={"expected_version": current_version(), "to_status": "TERKENDALA"},
+        )
+        verification_after_deletion = client.post(
+            f"/api/v1/action-items/{created['id']}/completion-verifications",
+            json={
+                "expected_version": current_version(),
+                "progress_update_id": progress.json()["id"],
+                "outcome": "NEEDS_REVISION",
+                "review_note": "Tidak boleh diverifikasi setelah soft-delete",
+            },
+        )
+        delete_after_deletion = client.delete(
+            f"/api/v1/action-items/{created['id']}?expected_version={current_version()}",
+        )
+
+    assert progress_after_deletion.status_code == 404
+    assert file_after_deletion.status_code == 404
+    assert link_after_deletion.status_code == 404
+    assert update_after_deletion.status_code == 404
+    assert assignment_after_deletion.status_code == 404
+    assert end_assignment_after_deletion.status_code == 404
+    assert status_after_deletion.status_code == 404
+    assert verification_after_deletion.status_code == 404
+    assert delete_after_deletion.status_code == 404
+
+    session.expire_all()
+    task = session.get(ActionItem, action_item_id)
+    assert task is not None and task.deleted_at is not None
+    assert [
+        (row.id, row.ended_at, row.ended_by_user_id)
+        for row in session.query(ActionItemAssignment)
+        .filter_by(action_item_id=action_item_id)
+        .order_by(ActionItemAssignment.started_at)
+    ] == assignment_snapshot
+    assert (
+        session.query(ProgressUpdate).filter_by(action_item_id=action_item_id).count()
+        == progress_snapshot
+    )
+    assert (
+        session.query(ActionItemEvidence).filter_by(action_item_id=action_item_id).count()
+        == evidence_snapshot
+    )
+    assert (
+        session.query(ActionItemStatusHistory).filter_by(action_item_id=action_item_id).count()
+        == status_history_snapshot
+    )
+    assert session.query(AuditEvent).filter_by(object_id=action_item_id).count() == audit_snapshot
+
+
+def test_incomplete_action_item_blocks_meeting_archival(
+    action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
+) -> None:
+    session, users, refs = action_item_context
+    with TestClient(app) as client:
+        _login(client, users["secretariat"])
+        _create_task(client, refs, users["pic_main"])
+        meeting = session.get(Meeting, refs["meeting_id"])
+        assert meeting is not None
+        meeting.status = MeetingStatus.FINAL
+        meeting.finalized_at = datetime.now(UTC)
+        meeting.finalized_by_id = users["secretariat"].id
+        session.commit()
+
+        archive = client.post(
+            f"/api/v1/meetings/{refs['meeting_id']}/transition",
+            json={"to_status": "ARCHIVED"},
+        )
+
+    assert archive.status_code == 409, archive.text
+    session.refresh(meeting)
+    assert meeting.status is MeetingStatus.FINAL
+
+
+def test_archived_meeting_rejects_action_item_and_disposition_mutations(
+    action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
+) -> None:
+    session, users, refs = action_item_context
+    with TestClient(app) as client:
+        _login(client, users["secretariat"])
+        created = _create_task(client, refs, users["pic_main"])
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["pic_main"])
+        progress = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Mohon verifikasi", "completion_requested": True},
+        )
+        assert progress.status_code == 201, progress.text
+
+        meeting = session.get(Meeting, refs["meeting_id"])
+        assert meeting is not None
+        meeting.status = MeetingStatus.ARCHIVED
+        meeting.started_at = datetime.now(UTC)
+        meeting.finalized_at = datetime.now(UTC)
+        meeting.finalized_by_id = users["secretariat"].id
+        session.commit()
+
+        progress_after_archive = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Perubahan setelah arsip"},
+        )
+        evidence_after_archive = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates/"
+            f"{progress.json()['id']}/evidence/links",
+            json={"url": "https://1drv.ms/s/archived-synthetic"},
+        )
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["manager_legal"])
+        status_after_archive = client.patch(
+            f"/api/v1/action-items/{created['id']}/status",
+            json={"expected_version": 1, "to_status": "BERPROSES"},
+        )
+        verification_after_archive = client.post(
+            f"/api/v1/action-items/{created['id']}/completion-verifications",
+            json={
+                "expected_version": 1,
+                "progress_update_id": progress.json()["id"],
+                "outcome": "NEEDS_REVISION",
+                "review_note": "Perubahan setelah arsip",
+            },
+        )
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["secretariat"])
+        assignment_after_archive = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments",
+            json={
+                "assignee_user_id": str(users["pic_support"].id),
+                "assignment_role": "SUPPORTING",
+                "expected_version": 1,
+            },
+        )
+        disposition_after_archive = client.post(
+            f"/api/v1/meetings/{refs['meeting_id']}/dispositions",
+            json=_disposition_payload(session, users, refs),
+        )
+        detail_after_archive = client.get(f"/api/v1/action-items/{created['id']}")
+
+    assert progress_after_archive.status_code == 409
+    assert evidence_after_archive.status_code == 409
+    assert status_after_archive.status_code == 409
+    assert verification_after_archive.status_code == 409
+    assert assignment_after_archive.status_code == 409
+    assert disposition_after_archive.status_code == 409
+    assert detail_after_archive.status_code == 200
+    task = session.get(ActionItem, UUID(created["id"]))
+    assert task is not None
+    assert task.official_status == ActionItemStatus.BELUM_DIMULAI
+
+
 def test_reporting_leader_can_read_scoped_task_but_other_leader_cannot(
     action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
 ) -> None:
@@ -1714,7 +2176,7 @@ def test_reporting_leader_can_read_scoped_task_but_other_leader_cannot(
     assert outside_scope.status_code == 404
 
 
-def test_rektor_and_warek_can_submit_progress_within_active_reporting_scope(
+def test_rektor_and_warek_can_submit_progress_when_assigned(
     action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
 ) -> None:
     _, users, refs = action_item_context
@@ -1732,7 +2194,32 @@ def test_rektor_and_warek_can_submit_progress_within_active_reporting_scope(
             },
         )
         assert supporting.status_code == 201
+        rector_assignment = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments",
+            json={
+                "assignee_user_id": str(users["rector"].id),
+                "assignment_role": "SUPPORTING",
+                "expected_version": 2,
+            },
+        )
+        assert rector_assignment.status_code == 201, rector_assignment.text
+        warek_assignment = client.post(
+            f"/api/v1/action-items/{created['id']}/assignments",
+            json={
+                "assignee_user_id": str(users["warek"].id),
+                "assignment_role": "SUPPORTING",
+                "expected_version": 3,
+            },
+        )
+        assert warek_assignment.status_code == 201, warek_assignment.text
 
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["pic_support"])
+        support_update = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Progres PIC pendukung", "progress_percent": 30},
+        )
         client.cookies.clear()
         client.headers.clear()
         _login(client, users["rector"])
@@ -1757,13 +2244,64 @@ def test_rektor_and_warek_can_submit_progress_within_active_reporting_scope(
         )
 
     assert rector_update.status_code == 201, rector_update.text
-    assert rector_update.json()["submitted_as"] == "LEADERSHIP"
+    assert rector_update.json()["submitted_as"] == "PIC"
+    assert rector_update.json()["assignment_id"] == rector_assignment.json()["id"]
     assert rector_update.json()["completion_requested"] is True
+    assert support_update.status_code == 201, support_update.text
+    assert support_update.json()["submitted_as"] == "PIC"
+    assert support_update.json()["assignment_id"] == supporting.json()["id"]
     assert warek_update.status_code == 201, warek_update.text
-    assert warek_update.json()["submitted_as"] == "LEADERSHIP"
+    assert warek_update.json()["submitted_as"] == "PIC"
+    assert warek_update.json()["assignment_id"] == warek_assignment.json()["id"]
     listed_item = next(item for item in warek_list.json() if item["id"] == created["id"])
     assert listed_item["official_status"] == "BELUM_DIMULAI"
     assert outside_scope.status_code == 404
+
+
+@pytest.mark.parametrize("user_name", ["rector", "warek"])
+def test_reporting_leaders_cannot_submit_progress_without_active_assignment(
+    action_item_context: tuple[Session, dict[str, User], dict[str, UUID]], user_name: str
+) -> None:
+    _, users, refs = action_item_context
+    with TestClient(app) as client:
+        _login(client, users["secretariat"])
+        created = _create_task(client, refs, users["pic_main"])
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users[user_name])
+        readable = client.get(f"/api/v1/action-items/{created['id']}")
+        progress = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Belum ditugaskan"},
+        )
+
+    assert readable.status_code == 200
+    assert progress.status_code == 403
+
+
+def test_assigned_manager_retains_official_status_authority(
+    action_item_context: tuple[Session, dict[str, User], dict[str, UUID]],
+) -> None:
+    _, users, refs = action_item_context
+    with TestClient(app) as client:
+        _login(client, users["mixed_manager_pic"])
+        created = _create_task(client, refs, users["mixed_manager_pic"])
+        client.cookies.clear()
+        client.headers.clear()
+        _login(client, users["mixed_manager_pic"])
+        progress = client.post(
+            f"/api/v1/action-items/{created['id']}/progress-updates",
+            json={"report_text": "Progres sebagai PIC yang ditugaskan"},
+        )
+        status_change = client.patch(
+            f"/api/v1/action-items/{created['id']}/status",
+            json={"expected_version": 1, "to_status": "BERPROSES"},
+        )
+
+    assert progress.status_code == 201, progress.text
+    assert progress.json()["submitted_as"] == "PIC"
+    assert status_change.status_code == 200, status_change.text
+    assert status_change.json()["official_status"] == "BERPROSES"
 
 
 def test_secretariat_with_leadership_role_cannot_report_outside_reporting_scope(
@@ -1794,7 +2332,7 @@ def test_progress_evidence_upload_download_is_private_and_authorized(
     session, users, refs = action_item_context
     with TestClient(app) as client:
         _login(client, users["secretariat"])
-        created = _create_task(client, refs, users["pic_main"])
+        created = _create_task(client, refs, users["rector"])
         client.cookies.clear()
         client.headers.clear()
         _login(client, users["rector"])

@@ -17,8 +17,6 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.core.config import get_settings
 from app.core.roles import (
     MEETING_LEADER_ROLES,
-    PIC_ROLE,
-    SECRETARIAT_ROLE,
     SUPER_ADMIN_ROLE,
 )
 from app.models.action_item import (
@@ -38,7 +36,13 @@ from app.models.action_item import (
 )
 from app.models.auth import Role, User, user_roles
 from app.models.disposition import Disposition
-from app.models.meeting import Meeting, MeetingParticipant, MinutesDecision, MinutesRevision
+from app.models.meeting import (
+    Meeting,
+    MeetingParticipant,
+    MeetingStatus,
+    MinutesDecision,
+    MinutesRevision,
+)
 from app.models.organization import OrganizationUnit, UserUnitMembership
 from app.schemas.action_items import (
     ActionItemAssignmentCreate,
@@ -83,6 +87,10 @@ class ActionItemNotFound(Exception):
     """Raised when an Action Item is absent or outside the caller's visible scope."""
 
 
+class ActionItemMeetingArchived(Exception):
+    """Raised when an Action Item mutation targets an archived meeting."""
+
+
 class ActionItemPermissionDenied(Exception):
     """Raised when an actor cannot perform an Action Item operation."""
 
@@ -120,7 +128,7 @@ class ActionItemConcurrencyConflict(Exception):
 
 
 class ActionItemEditConflict(Exception):
-    """Raised when a completed task cannot be edited or deleted."""
+    """Raised when a completed task cannot be changed."""
 
 
 class ActionItemStatusTransitionInvalid(Exception):
@@ -169,16 +177,6 @@ def _role_codes(session: Session, user_id: UUID) -> set[str]:
     )
 
 
-def _active_pic(session: Session, user: User) -> bool:
-    roles = _role_codes(session, user.id)
-    return (
-        session.scalar(select(User.is_active).where(User.id == user.id)) is True
-        and PIC_ROLE in roles
-        and SUPER_ADMIN_ROLE not in roles
-        and has_active_unit_membership(session, user.id)
-    )
-
-
 def _active_assignments(session: Session, action_item_id: UUID) -> list[ActionItemAssignment]:
     return list(
         session.scalars(
@@ -190,6 +188,33 @@ def _active_assignments(session: Session, action_item_id: UUID) -> list[ActionIt
             .order_by(ActionItemAssignment.assignment_role, ActionItemAssignment.started_at)
         )
     )
+
+
+def _lock_meeting_for_action_item(session: Session, meeting_id: UUID) -> Meeting:
+    meeting = session.scalar(
+        select(Meeting)
+        .where(Meeting.id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if meeting is None:
+        session.rollback()
+        raise ActionItemNotFound
+    if meeting.status is MeetingStatus.ARCHIVED:
+        session.rollback()
+        raise ActionItemMeetingArchived
+    return meeting
+
+
+def _ensure_action_item_not_soft_deleted(action_item: ActionItem) -> None:
+    if action_item.deleted_at is not None:
+        raise ActionItemNotFound
+
+
+def _ensure_action_item_not_completed(session: Session, action_item: ActionItem) -> None:
+    if action_item.official_status == ActionItemStatus.SELESAI:
+        session.rollback()
+        raise ActionItemEditConflict
 
 
 def _assignment_audit_values(assignment: ActionItemAssignment) -> dict[str, str | None]:
@@ -275,8 +300,6 @@ def list_action_items(
         statement = statement.where(ActionItem.official_status == official_status.value)
 
     if not is_active_action_manager(session, actor):
-        if not roles.intersection({PIC_ROLE, *MEETING_LEADER_ROLES}):
-            return []
         assignment_filters: list[ColumnElement[bool]] = [ActionItemAssignment.ended_at.is_(None)]
         if not roles.intersection(MEETING_LEADER_ROLES):
             assignment_filters.append(ActionItemAssignment.assignee_user_id == actor.id)
@@ -364,7 +387,7 @@ def can_access_action_item_pic_directory(session: Session, actor: User, meeting:
     roles = _role_codes(session, actor.id)
     if (
         session.scalar(select(User.is_active).where(User.id == actor.id)) is not True
-        or roles.intersection({SUPER_ADMIN_ROLE, PIC_ROLE})
+        or SUPER_ADMIN_ROLE in roles
         or not roles.intersection(MEETING_LEADER_ROLES)
     ):
         return False
@@ -503,6 +526,9 @@ def create_action_item(
     )
     if meeting is None:
         raise ActionItemSourceInvalid
+    if meeting.status is MeetingStatus.ARCHIVED:
+        session.rollback()
+        raise ActionItemMeetingArchived
     if not can_manage_action_items(session, actor, meeting):
         session.rollback()
         raise ActionItemPermissionDenied
@@ -561,8 +587,12 @@ def create_action_item(
     ):
         session.rollback()
         raise ActionItemAssigneeInvalid
-    if data.main_pic_user_id is not None and not has_active_unit_membership(
-        session, data.main_pic_user_id, data.main_pic_origin_unit_id, at=now
+    if (
+        data.main_pic_user_id is not None
+        and data.main_pic_origin_unit_id is not None
+        and not has_active_unit_membership(
+            session, data.main_pic_user_id, data.main_pic_origin_unit_id, at=now
+        )
     ):
         session.rollback()
         raise ActionItemUnitInvalid
@@ -640,6 +670,7 @@ def update_action_item(
     )
     if action_item is None or action_item.deleted_at is not None:
         raise ActionItemNotFound
+    _lock_meeting_for_action_item(session, action_item.meeting_id)
     if action_item.version != data.expected_version:
         session.rollback()
         raise ActionItemConcurrencyConflict
@@ -696,6 +727,7 @@ def delete_action_item(
     )
     if action_item is None or action_item.deleted_at is not None:
         raise ActionItemNotFound
+    _lock_meeting_for_action_item(session, action_item.meeting_id)
     if action_item.version != expected_version:
         session.rollback()
         raise ActionItemConcurrencyConflict
@@ -744,21 +776,27 @@ def create_assignment(
     )
     if action_item is None:
         raise ActionItemNotFound
-    meeting = session.get(Meeting, action_item.meeting_id)
+    _ensure_action_item_not_soft_deleted(action_item)
+    meeting = _lock_meeting_for_action_item(session, action_item.meeting_id)
     if meeting is None or not can_manage_action_items(session, actor, meeting):
         session.rollback()
         raise ActionItemPermissionDenied
     if action_item.version != expected_version:
         session.rollback()
         raise ActionItemConcurrencyConflict
+    _ensure_action_item_not_completed(session, action_item)
     now = datetime.now(UTC)
     if data.assignee_user_id is not None and not can_assign_pic(
         session, actor, data.assignee_user_id, at=now
     ):
         session.rollback()
         raise ActionItemAssigneeInvalid
-    if data.assignee_user_id is not None and not has_active_unit_membership(
-        session, data.assignee_user_id, data.pic_origin_unit_id, at=now
+    if (
+        data.assignee_user_id is not None
+        and data.pic_origin_unit_id is not None
+        and not has_active_unit_membership(
+            session, data.assignee_user_id, data.pic_origin_unit_id, at=now
+        )
     ):
         session.rollback()
         raise ActionItemUnitInvalid
@@ -866,13 +904,15 @@ def end_assignment(
     )
     if action_item is None:
         raise ActionItemNotFound
-    meeting = session.get(Meeting, action_item.meeting_id)
+    _ensure_action_item_not_soft_deleted(action_item)
+    meeting = _lock_meeting_for_action_item(session, action_item.meeting_id)
     if meeting is None or not can_manage_action_items(session, actor, meeting):
         session.rollback()
         raise ActionItemPermissionDenied
     if action_item.version != data.expected_version:
         session.rollback()
         raise ActionItemConcurrencyConflict
+    _ensure_action_item_not_completed(session, action_item)
     assignment = session.scalar(
         select(ActionItemAssignment).where(
             ActionItemAssignment.action_item_id == action_item_id,
@@ -930,6 +970,8 @@ def create_progress_update(
     )
     if action_item is None:
         raise ActionItemNotFound
+    _ensure_action_item_not_soft_deleted(action_item)
+    _lock_meeting_for_action_item(session, action_item.meeting_id)
     assignments = _active_assignments(session, action_item_id)
     if not _can_read_item(session, actor, assignments):
         raise ActionItemNotFound
@@ -938,6 +980,7 @@ def create_progress_update(
         active_assignment is None or data.assignment_id != active_assignment.id
     ):
         raise ActionItemProgressDenied
+    _ensure_action_item_not_completed(session, action_item)
 
     update = ProgressUpdate(
         action_item_id=action_item.id,
@@ -976,15 +1019,9 @@ def _progress_submitter_context(
         (assignment for assignment in assignments if assignment.assignee_user_id == actor.id),
         None,
     )
-    if active_assignment is not None and _active_pic(session, actor):
+    if active_assignment is not None:
         return ProgressSubmitterKind.PIC, active_assignment
 
-    if (
-        roles.intersection(MEETING_LEADER_ROLES)
-        and SECRETARIAT_ROLE not in roles
-        and has_active_unit_membership(session, actor.id)
-    ):
-        return ProgressSubmitterKind.LEADERSHIP, None
     raise ActionItemProgressDenied
 
 
@@ -1002,6 +1039,8 @@ def _lock_progress_for_evidence(
     )
     if action_item is None:
         raise ActionItemNotFound
+    _ensure_action_item_not_soft_deleted(action_item)
+    _lock_meeting_for_action_item(session, action_item.meeting_id)
     progress_update = session.scalar(
         select(ProgressUpdate)
         .where(
@@ -1023,6 +1062,7 @@ def _lock_progress_for_evidence(
     if progress_update.actor_user_id != actor.id:
         raise ActionItemEvidenceDenied
 
+    _ensure_action_item_not_completed(session, action_item)
     evidence_count = session.scalar(
         select(func.count())
         .select_from(ActionItemEvidence)
@@ -1257,9 +1297,12 @@ def change_action_item_status(
     )
     if action_item is None:
         raise ActionItemNotFound
+    _ensure_action_item_not_soft_deleted(action_item)
+    _lock_meeting_for_action_item(session, action_item.meeting_id)
     if action_item.version != data.expected_version:
         session.rollback()
         raise ActionItemConcurrencyConflict
+    _ensure_action_item_not_completed(session, action_item)
     if action_item.official_status == data.to_status:
         session.rollback()
         raise ActionItemStatusTransitionInvalid
@@ -1335,6 +1378,8 @@ def review_completion(
     )
     if action_item is None:
         raise ActionItemNotFound
+    _ensure_action_item_not_soft_deleted(action_item)
+    _lock_meeting_for_action_item(session, action_item.meeting_id)
     if action_item.version != data.expected_version:
         session.rollback()
         raise ActionItemConcurrencyConflict
@@ -1443,6 +1488,8 @@ def review_completion(
             session.flush()
             action_item.official_status = ActionItemStatus.SELESAI
             action_item.completed_at = now
+            action_item.version += 1
+            action_item.updated_at = now
             append_action_item_status_changed_event(
                 session,
                 actor=actor,
@@ -1457,8 +1504,9 @@ def review_completion(
             except (SQLAlchemyError, ValidationError) as error:
                 session.rollback()
                 raise ActionItemPersistenceError from error
-        action_item.version += 1
-        action_item.updated_at = now
+        else:
+            action_item.version += 1
+            action_item.updated_at = now
         session.commit()
     except IntegrityError as error:
         session.rollback()

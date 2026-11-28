@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from threading import Barrier
 from uuid import UUID, uuid4
 
@@ -38,7 +39,12 @@ from app.models.meeting import (
 )
 from app.models.organization import OrganizationUnit, UserUnitMembership
 from app.models.security import LoginRateLimitBucket
-from app.schemas.action_items import ActionItemCreate, ActionItemStatusChange
+from app.schemas.action_items import (
+    ActionItemCreate,
+    ActionItemStatusChange,
+    CompletionReviewCreate,
+    ProgressUpdateCreate,
+)
 from app.schemas.meetings import (
     DecisionBriefDecisionCreate,
     DecisionBriefVersionCreate,
@@ -51,7 +57,10 @@ from app.services.action_items import (
     ActionItemEvidenceScanResultInvalid,
     change_action_item_status,
     create_action_item,
+    create_file_evidence,
+    create_progress_update,
     record_evidence_scan_result,
+    review_completion,
 )
 from app.services.meetings import (
     DecisionBriefWorkflowConflict,
@@ -117,18 +126,39 @@ def postgres_sessions() -> Iterator[sessionmaker[Session]]:
     with engine.connect() as connection:
         assert (
             connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-            == "0020_minutes_pic_suggestion"
+            == "0033_break_glass_recovery"
         )
     yield sessionmaker(bind=engine, expire_on_commit=False)
     engine.dispose()
+
+
+def _append_structured_minutes_revision(
+    session: Session,
+    meeting_id: UUID,
+    author: User,
+    *,
+    base_revision_id: UUID | None,
+    content: str,
+) -> MinutesRevision:
+    return create_minutes_revision(
+        session,
+        meeting_id,
+        author,
+        MinutesRevisionCreate(
+            format_version=2,
+            content=None,
+            base_revision_id=base_revision_id,
+            discussions=[MinutesDiscussionCreate(agenda_id=None, content=content, decisions=[])],
+        ),
+    )
 
 
 def _seed_postgres_action_item(
     session: Session,
 ) -> tuple[User, User, ActionItem]:
     secretary_role = session.scalar(select(Role).where(Role.role_code == "SEKRETARIAT"))
-    pic_role = session.scalar(select(Role).where(Role.role_code == "PIC"))
-    assert secretary_role is not None and pic_role is not None
+    warek_role = session.scalar(select(Role).where(Role.role_code == "WAREK"))
+    assert secretary_role is not None and warek_role is not None
     actor = User(
         email=f"action-secretary-{uuid4()}@example.test",
         full_name="Synthetic Action Secretariat",
@@ -142,7 +172,7 @@ def _seed_postgres_action_item(
         password_hash="synthetic-only-not-used",
         is_active=True,
     )
-    pic.roles.append(pic_role)
+    pic.roles.append(warek_role)
     session.add_all([actor, pic])
     session.flush()
     unit = OrganizationUnit(unit_code=f"AI-{uuid4()}", name="Synthetic Action Unit")
@@ -168,6 +198,8 @@ def _seed_postgres_action_item(
         title="Synthetic Action Item meeting",
         meeting_date=date.today(),
         created_by_id=actor.id,
+        status=MeetingStatus.LIVE,
+        started_at=now,
     )
     session.add(meeting)
     session.flush()
@@ -216,6 +248,59 @@ def _seed_postgres_action_item(
         ),
     )
     return actor, pic, created
+
+
+def test_postgres_completion_verification_accepts_clean_file_evidence(
+    postgres_sessions: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("ACTION_ITEM_EVIDENCE_STORAGE_PATH", str(tmp_path / "evidence"))
+    get_settings.cache_clear()
+    try:
+        with postgres_sessions() as session:
+            manager, pic, item = _seed_postgres_action_item(session)
+            report = create_progress_update(
+                session,
+                pic,
+                item.id,
+                ProgressUpdateCreate(
+                    report_text="Synthetic work is ready for verification",
+                    completion_requested=True,
+                ),
+            )
+            content = b"%PDF-1.7\nSynthetic completion evidence\n%%EOF\n"
+            evidence = create_file_evidence(
+                session,
+                pic,
+                item.id,
+                report.id,
+                "completion.pdf",
+                content,
+            )
+            record_evidence_scan_result(
+                session,
+                evidence.id,
+                clean=True,
+                scanner_name="synthetic-test-scanner",
+                scanner_version="1",
+                scanned_sha256=evidence.sha256,
+            )
+            completed, verification = review_completion(
+                session,
+                manager,
+                item.id,
+                CompletionReviewCreate(
+                    expected_version=item.version,
+                    progress_update_id=report.id,
+                    outcome="VERIFIED",
+                ),
+            )
+
+            assert completed.official_status == ActionItemStatus.SELESAI
+            assert verification.progress_update_id == report.id
+    finally:
+        get_settings.cache_clear()
 
 
 def test_postgres_upsert_enforces_limit_under_parallel_requests(
@@ -381,16 +466,15 @@ def test_postgres_review_and_finalization_serialize_on_meeting_row(
             started_at=now,
             notetaker_id=actor_id,
         )
-        revision = MinutesRevision(
-            id=uuid4(),
-            meeting_id=meeting_id,
-            revision_number=1,
-            content="Synthetic live minutes for concurrency verification",
-            created_by_id=actor_id,
-            created_at=now,
-        )
-        session.add_all([actor, meeting, revision])
+        session.add_all([actor, meeting])
         session.commit()
+        revision = _append_structured_minutes_revision(
+            session,
+            meeting_id,
+            actor,
+            base_revision_id=None,
+            content="Synthetic live minutes for concurrency verification",
+        )
 
     barrier = Barrier(2)
 
@@ -636,25 +720,25 @@ def test_postgres_revision_change_racing_finalization_cannot_finalize_stale_revi
             status=MeetingStatus.LIVE,
             started_at=now,
         )
-        revision = MinutesRevision(
-            id=revision_id,
-            meeting_id=meeting_id,
-            revision_number=1,
-            content="Synthetic reviewed revision",
-            created_by_id=actor_id,
-            created_at=now,
-        )
-        review = MinutesReview(
-            id=uuid4(),
-            meeting_id=meeting_id,
-            minutes_revision_id=revision_id,
-            reviewer_user_id=actor_id,
-            review_number=1,
-            result=MinutesReviewResult.VALID,
-            reviewed_at=now,
-        )
-        session.add_all([actor, meeting, revision, review])
+        session.add_all([actor, meeting])
         session.commit()
+        revision = _append_structured_minutes_revision(
+            session,
+            meeting_id,
+            actor,
+            base_revision_id=None,
+            content="Synthetic reviewed revision",
+        )
+        revision_id = revision.id
+        record_minutes_review(
+            session,
+            meeting_id,
+            actor,
+            MinutesReviewCreate(
+                minutes_revision_id=revision_id,
+                result=MinutesReviewResult.VALID,
+            ),
+        )
 
     barrier = Barrier(2)
 
@@ -664,14 +748,12 @@ def test_postgres_revision_change_racing_finalization_cannot_finalize_stale_revi
             assert actor is not None
             barrier.wait()
             try:
-                create_minutes_revision(
+                _append_structured_minutes_revision(
                     session,
                     meeting_id,
                     actor,
-                    MinutesRevisionCreate(
-                        content="Synthetic newer revision",
-                        base_revision_id=revision_id,
-                    ),
+                    base_revision_id=revision_id,
+                    content="Synthetic newer revision",
                 )
                 return "revision-created"
             except MeetingNotLiveForMinutesRevision:
@@ -732,7 +814,6 @@ def test_postgres_revision_change_racing_review_never_reviews_the_wrong_active_r
 ) -> None:
     meeting_id = uuid4()
     actor_id = uuid4()
-    revision_id = uuid4()
     now = datetime.now(UTC)
     with postgres_sessions() as session:
         role = session.scalar(select(Role).where(Role.role_code == "SEKRETARIAT"))
@@ -755,16 +836,16 @@ def test_postgres_revision_change_racing_review_never_reviews_the_wrong_active_r
             status=MeetingStatus.LIVE,
             started_at=now,
         )
-        revision = MinutesRevision(
-            id=revision_id,
-            meeting_id=meeting_id,
-            revision_number=1,
-            content="Synthetic revision to review",
-            created_by_id=actor_id,
-            created_at=now,
-        )
-        session.add_all([actor, meeting, revision])
+        session.add_all([actor, meeting])
         session.commit()
+        revision = _append_structured_minutes_revision(
+            session,
+            meeting_id,
+            actor,
+            base_revision_id=None,
+            content="Synthetic revision to review",
+        )
+        revision_id = revision.id
 
     barrier = Barrier(2)
 
@@ -773,14 +854,12 @@ def test_postgres_revision_change_racing_review_never_reviews_the_wrong_active_r
             actor = session.get(User, actor_id)
             assert actor is not None
             barrier.wait()
-            create_minutes_revision(
+            _append_structured_minutes_revision(
                 session,
                 meeting_id,
                 actor,
-                MinutesRevisionCreate(
-                    content="Synthetic revision added during review",
-                    base_revision_id=revision_id,
-                ),
+                base_revision_id=revision_id,
+                content="Synthetic revision added during review",
             )
             return "revision-created"
 
@@ -843,7 +922,6 @@ def test_postgres_two_concurrent_finalizations_write_only_one_event(
 ) -> None:
     meeting_id = uuid4()
     actor_id = uuid4()
-    revision_id = uuid4()
     now = datetime.now(UTC)
     with postgres_sessions() as session:
         role = session.scalar(select(Role).where(Role.role_code == "SEKRETARIAT"))
@@ -865,25 +943,24 @@ def test_postgres_two_concurrent_finalizations_write_only_one_event(
             status=MeetingStatus.LIVE,
             started_at=now,
         )
-        revision = MinutesRevision(
-            id=revision_id,
-            meeting_id=meeting_id,
-            revision_number=1,
-            content="Synthetic valid minutes",
-            created_by_id=actor_id,
-            created_at=now,
-        )
-        review = MinutesReview(
-            id=uuid4(),
-            meeting_id=meeting_id,
-            minutes_revision_id=revision_id,
-            reviewer_user_id=actor_id,
-            review_number=1,
-            result=MinutesReviewResult.VALID,
-            reviewed_at=now,
-        )
-        session.add_all([actor, meeting, revision, review])
+        session.add_all([actor, meeting])
         session.commit()
+        revision = _append_structured_minutes_revision(
+            session,
+            meeting_id,
+            actor,
+            base_revision_id=None,
+            content="Synthetic valid minutes",
+        )
+        record_minutes_review(
+            session,
+            meeting_id,
+            actor,
+            MinutesReviewCreate(
+                minutes_revision_id=revision.id,
+                result=MinutesReviewResult.VALID,
+            ),
+        )
 
     barrier = Barrier(2)
 
@@ -1148,6 +1225,8 @@ def test_postgres_concurrent_decision_brief_writers_append_distinct_versions(
             title="Synthetic Decision Brief race",
             meeting_date=date.today(),
             created_by_id=actor_id,
+            status=MeetingStatus.LIVE,
+            started_at=now,
         )
         agenda = Agenda(
             id=agenda_id,
@@ -1180,11 +1259,19 @@ def test_postgres_concurrent_decision_brief_writers_append_distinct_versions(
             decision_number=1,
             decision_text="Synthetic source decision",
         )
+        review = MinutesReview(
+            meeting_id=meeting_id,
+            minutes_revision_id=revision_id,
+            reviewer_user_id=actor_id,
+            review_number=1,
+            result=MinutesReviewResult.VALID,
+            reviewed_at=now,
+        )
         session.add_all([actor, meeting, agenda, revision])
         session.flush()
         session.add(discussion)
         session.flush()
-        session.add(decision)
+        session.add_all([decision, review])
         session.commit()
 
     barrier = Barrier(2)
@@ -1302,17 +1389,24 @@ def test_postgres_concurrent_decision_brief_approvals_write_one_terminal_event(
             created_by_id=author_id,
             chairperson_id=rector_id,
             notetaker_id=warek_id,
-            status=MeetingStatus.FINAL,
-            finalized_by_id=author_id,
-            finalized_at=now,
+            status=MeetingStatus.LIVE,
+            started_at=now,
         )
         revision = MinutesRevision(
             id=revision_id,
             meeting_id=meeting_id,
             revision_number=1,
-            content="Synthetic immutable minutes for approval",
+            format_version=2,
+            content=None,
             created_by_id=author_id,
             created_at=now,
+        )
+        discussion = MinutesDiscussion(
+            meeting_id=meeting_id,
+            minutes_revision_id=revision_id,
+            agenda_id=None,
+            discussion_number=1,
+            content="Synthetic immutable discussion for approval",
         )
         review = MinutesReview(
             meeting_id=meeting_id,
@@ -1333,7 +1427,7 @@ def test_postgres_concurrent_decision_brief_approvals_write_one_terminal_event(
         )
         session.add_all([author, rector, warek, meeting, revision])
         session.flush()
-        session.add_all([review, brief_version])
+        session.add_all([discussion, review, brief_version])
         session.commit()
         stored_author = session.get(User, author_id)
         assert stored_author is not None

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models.auth import Role, User
 from app.models.disposition import Disposition, DispositionTarget
-from app.models.meeting import Meeting, MinutesDecision, MinutesRevision
+from app.models.meeting import Meeting, MeetingStatus, MinutesDecision, MinutesRevision
 from app.models.organization import OrganizationUnit
 from app.schemas.dispositions import (
     DispositionCreate,
@@ -30,6 +30,10 @@ from app.services.audit import append_disposition_created_event
 
 class DispositionNotFound(Exception):
     """Raised when a meeting does not exist."""
+
+
+class DispositionMeetingArchived(Exception):
+    """Raised when a disposition mutation targets an archived meeting."""
 
 
 class DispositionPermissionDenied(Exception):
@@ -229,6 +233,9 @@ def create_disposition(
     )
     if meeting is None:
         raise DispositionNotFound
+    if meeting.status is MeetingStatus.ARCHIVED:
+        session.rollback()
+        raise DispositionMeetingArchived
     if not can_manage_action_items(session, actor, meeting):
         session.rollback()
         raise DispositionPermissionDenied

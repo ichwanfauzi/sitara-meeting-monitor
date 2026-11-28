@@ -149,6 +149,43 @@ def test_admin_cannot_assign_pic_or_super_admin_roles(
         assert response.status_code == 422
 
 
+def test_admin_can_patch_email_and_full_name_without_changing_other_fields(
+    admin_context: tuple[TestClient, TestClient, Session, User],
+) -> None:
+    admin_client, _, _, operational_user = admin_context
+
+    response = admin_client.patch(
+        f"/api/v1/admin/users/{operational_user.id}",
+        json={"email": "  updated-secretariat@example.test  ", "full_name": " Updated Name "},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["email"] == "updated-secretariat@example.test"
+    assert response.json()["full_name"] == "Updated Name"
+    assert response.json()["job_title"] is None
+    assert response.json()["roles"] == ["SEKRETARIAT"]
+
+
+@pytest.mark.parametrize("field", ("email", "full_name", "role_code", "is_active"))
+def test_admin_user_patch_rejects_null_required_fields(
+    admin_context: tuple[TestClient, TestClient, Session, User],
+    field: str,
+) -> None:
+    admin_client, _, session, operational_user = admin_context
+    original_email = operational_user.email
+    original_full_name = operational_user.full_name
+
+    response = admin_client.patch(
+        f"/api/v1/admin/users/{operational_user.id}",
+        json={field: None},
+    )
+
+    assert response.status_code == 422
+    assert operational_user.email == original_email
+    assert operational_user.full_name == original_full_name
+    assert session.get(User, operational_user.id) is operational_user
+
+
 def test_deactivated_user_sessions_stay_revoked_after_reactivation(
     admin_context: tuple[TestClient, TestClient, Session, User],
 ) -> None:

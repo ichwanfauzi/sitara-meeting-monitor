@@ -151,9 +151,9 @@ function Dashboard({ authenticatedUser }: { authenticatedUser: AuthenticatedUser
   const [search, setSearch] = useState('');
   const [selectedMonth, setSelectedMonth] = useState('SEMUA');
   const [calendarMonth, setCalendarMonth] = useState(() => localDateKey().slice(0, 7));
-  const [selectedStatus, setSelectedStatus] = useState<
-    ActionItemStatus | 'TERLAMBAT' | 'SEMUA'
-  >('SEMUA');
+  const [selectedStatus, setSelectedStatus] = useState<ActionItemStatus | 'TERLAMBAT' | 'SEMUA'>(
+    'SEMUA',
+  );
   const [showAllActionItems, setShowAllActionItems] = useState(false);
   const [selectedActionItemId, setSelectedActionItemId] = useState('');
   const [selectedActionItemDetail, setSelectedActionItemDetail] = useState<ActionItemDetail | null>(
@@ -724,18 +724,12 @@ function Dashboard({ authenticatedUser }: { authenticatedUser: AuthenticatedUser
                   )}
                   <div>
                     <dt>PIC utama</dt>
-                    <dd>
-                      {selectedMainPic ? picJobTitle(selectedMainPic) : 'Belum ditugaskan'}
-                    </dd>
+                    <dd>{selectedMainPic ? picJobTitle(selectedMainPic) : 'Belum ditugaskan'}</dd>
                   </div>
                   {selectedSupportingPics.length > 0 && (
                     <div>
                       <dt>PIC pendukung</dt>
-                      <dd>
-                        {selectedSupportingPics
-                          .map(picJobTitle)
-                          .join(', ')}
-                      </dd>
+                      <dd>{selectedSupportingPics.map(picJobTitle).join(', ')}</dd>
                     </div>
                   )}
                   <div>

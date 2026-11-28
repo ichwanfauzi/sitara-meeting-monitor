@@ -21,6 +21,13 @@ from app.models.meeting import (
     MinutesRevision,
 )
 from app.schemas.audit import AuditEventCreate
+from app.schemas.meetings import MinutesRevisionCreate
+from app.services.meetings import (
+    MinutesRevisionEditDenied,
+)
+from app.services.meetings import (
+    create_minutes_revision as create_minutes_revision_service,
+)
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, event, select, text
@@ -467,6 +474,35 @@ def test_authorized_meeting_metadata_update_is_versioned_and_audited(
     }
 
 
+def test_manager_legal_retains_meeting_metadata_agenda_and_participant_management(
+    meeting_context: tuple[Session, dict[str, User]],
+) -> None:
+    _, users = meeting_context
+    with TestClient(app) as client:
+        login(client, users["manager_legal"])
+        meeting_data = create_meeting(client)
+        meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        updated = client.patch(
+            meeting_url,
+            json={"expected_version": meeting_data["version"], "title": "Judul Manager Legal"},
+        )
+        agenda = client.post(
+            f"{meeting_url}/agendas",
+            json={"expected_version": updated.json()["version"], "title": "Agenda legal"},
+        )
+        participant = client.post(
+            f"{meeting_url}/participants",
+            json={"user_id": str(users["warek"].id)},
+        )
+
+    assert updated.status_code == 200
+    assert updated.json()["title"] == "Judul Manager Legal"
+    assert agenda.status_code == 201
+    assert agenda.json()["title"] == "Agenda legal"
+    assert participant.status_code == 201
+    assert participant.json()["participant_name"] == users["warek"].full_name
+
+
 def test_live_agenda_and_participant_changes_are_scoped_versioned_and_audited(
     meeting_context: tuple[Session, dict[str, User]],
 ) -> None:
@@ -606,6 +642,198 @@ def test_meeting_reads_are_global_but_lifecycle_changes_remain_restricted(
             json={"title": "Tidak dibuat oleh pemilik"},
         )
         assert agenda_response.status_code == 403
+
+
+def test_rektor_can_read_minutes_but_cannot_mutate_minutes_or_meeting_setup(
+    meeting_context: tuple[Session, dict[str, User]],
+) -> None:
+    session, users = meeting_context
+    with TestClient(app) as secretariat_client:
+        login(secretariat_client, users["secretariat"])
+        meeting_data = create_meeting(secretariat_client)
+        meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        agenda = secretariat_client.post(
+            f"{meeting_url}/agendas", json={"title": "Agenda sintetis"}
+        )
+        participant = secretariat_client.post(
+            f"{meeting_url}/participants", json={"user_id": str(users["warek"].id)}
+        )
+        current_version = secretariat_client.get(meeting_url).json()["version"]
+        external_participant = secretariat_client.post(
+            f"{meeting_url}/participants/external",
+            json={
+                "expected_version": current_version,
+                "participant_name": "Tamu sintetis",
+            },
+        )
+        assert agenda.status_code == 201
+        assert participant.status_code == 201
+        assert external_participant.status_code == 201
+        assert (
+            secretariat_client.post(
+                f"{meeting_url}/transition", json={"to_status": "LIVE"}
+            ).status_code
+            == 200
+        )
+        revision = create_minutes_revision(secretariat_client, meeting_url, "Notulen dapat dibaca")
+
+    with TestClient(app) as rector_client:
+        login(rector_client, users["rector"])
+        visible_meeting = rector_client.get(meeting_url)
+        visible_revisions = rector_client.get(f"{meeting_url}/minutes-revisions")
+        denied_revision = rector_client.post(
+            f"{meeting_url}/minutes-revisions",
+            json={
+                "content": "Perubahan oleh Rektor",
+                "base_revision_id": revision["id"],
+            },
+        )
+        denied_decision_revision = rector_client.post(
+            f"{meeting_url}/minutes-revisions",
+            json={
+                "format_version": 2,
+                "content": None,
+                "base_revision_id": revision["id"],
+                "discussions": [
+                    {
+                        "agenda_id": agenda.json()["id"],
+                        "subject": "Pembahasan sintetis",
+                        "content": "Isi sintetis",
+                        "decisions": [
+                            {
+                                "decision_text": "Putusan sintetis",
+                                "output_expected": "Keluaran",
+                                "target_date": "2026-11-30",
+                                "is_action_item": False,
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        denied_meeting_creation = rector_client.post(
+            "/api/v1/meetings",
+            json={
+                "meeting_number": "RAPIM-REKTOR-001",
+                "title": "Rapat oleh Rektor",
+                "meeting_date": "2026-10-15",
+            },
+        )
+        denied_metadata_update = rector_client.patch(
+            meeting_url,
+            json={"expected_version": visible_meeting.json()["version"], "title": "Judul baru"},
+        )
+        denied_agenda_creation = rector_client.post(
+            f"{meeting_url}/agendas", json={"title": "Agenda baru"}
+        )
+        denied_agenda_update = rector_client.put(
+            f"{meeting_url}/agendas/{agenda.json()['id']}",
+            json={
+                "expected_version": visible_meeting.json()["version"],
+                "title": "Agenda diperbarui",
+                "agenda_description": None,
+                "pic_suggestion": None,
+                "supporting_pic_suggestion": None,
+                "duration_minutes": None,
+            },
+        )
+        denied_agenda_deletion = rector_client.delete(
+            f"{meeting_url}/agendas/{agenda.json()['id']}",
+            params={"expected_version": visible_meeting.json()["version"]},
+        )
+        denied_participant_addition = rector_client.post(
+            f"{meeting_url}/participants", json={"user_id": str(users["rector"].id)}
+        )
+        denied_participant_removal = rector_client.delete(
+            f"{meeting_url}/participants/{users['warek'].id}",
+            params={"expected_version": visible_meeting.json()["version"]},
+        )
+        denied_external_addition = rector_client.post(
+            f"{meeting_url}/participants/external",
+            json={
+                "expected_version": visible_meeting.json()["version"],
+                "participant_name": "Tamu tambahan",
+            },
+        )
+        denied_external_removal = rector_client.delete(
+            f"{meeting_url}/participants/external/{external_participant.json()['id']}",
+            params={"expected_version": visible_meeting.json()["version"]},
+        )
+        meeting_after_attempts = rector_client.get(meeting_url).json()
+        revisions_after_attempts = rector_client.get(f"{meeting_url}/minutes-revisions").json()
+
+    assert visible_meeting.status_code == 200
+    assert visible_revisions.status_code == 200
+    assert visible_revisions.json()[0]["content"] == "Notulen dapat dibaca"
+    assert denied_revision.status_code == 403
+    assert denied_decision_revision.status_code == 403
+    assert denied_meeting_creation.status_code == 403
+    assert denied_metadata_update.status_code == 403
+    assert denied_agenda_creation.status_code == 403
+    assert denied_agenda_update.status_code == 403
+    assert denied_agenda_deletion.status_code == 403
+    assert denied_participant_addition.status_code == 403
+    assert denied_participant_removal.status_code == 403
+    assert denied_external_addition.status_code == 403
+    assert denied_external_removal.status_code == 403
+    assert meeting_after_attempts["title"] == "Rapat koordinasi program"
+    assert meeting_after_attempts["agendas"][0]["title"] == "Agenda sintetis"
+    assert len(meeting_after_attempts["participants"]) == 1
+    assert len(meeting_after_attempts["external_participants"]) == 1
+    assert len(revisions_after_attempts) == 1
+    with pytest.raises(MinutesRevisionEditDenied):
+        create_minutes_revision_service(
+            session,
+            UUID(meeting_data["id"]),
+            users["rector"],
+            MinutesRevisionCreate(
+                content="Revisi service oleh Rektor",
+                base_revision_id=UUID(str(revision["id"])),
+            ),
+        )
+    assert session.query(MinutesRevision).count() == 1
+
+
+def test_manager_legal_and_warek_can_append_live_minutes_revisions(
+    meeting_context: tuple[Session, dict[str, User]],
+) -> None:
+    session, users = meeting_context
+    with TestClient(app) as secretariat_client:
+        login(secretariat_client, users["secretariat"])
+        meeting_data = create_meeting(secretariat_client)
+        meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        assert (
+            secretariat_client.post(
+                f"{meeting_url}/transition", json={"to_status": "LIVE"}
+            ).status_code
+            == 200
+        )
+        first_revision = create_minutes_revision(secretariat_client, meeting_url)
+
+    with TestClient(app) as manager_client:
+        login(manager_client, users["manager_legal"])
+        manager_revision = manager_client.post(
+            f"{meeting_url}/minutes-revisions",
+            json={
+                "content": "Revisi Manager Legal",
+                "base_revision_id": first_revision["id"],
+            },
+        )
+    with TestClient(app) as warek_client:
+        login(warek_client, users["warek"])
+        warek_revision = warek_client.post(
+            f"{meeting_url}/minutes-revisions",
+            json={
+                "content": "Revisi Warek",
+                "base_revision_id": manager_revision.json()["id"],
+            },
+        )
+
+    assert manager_revision.status_code == 201
+    assert warek_revision.status_code == 201
+    assert session.query(MinutesRevision).count() == 3
+    assert manager_revision.json()["created_by_id"] == str(users["manager_legal"].id)
+    assert warek_revision.json()["created_by_id"] == str(users["warek"].id)
 
 
 def test_meeting_mutation_rolls_back_when_audit_writer_fails(
@@ -854,6 +1082,14 @@ def test_super_admin_cannot_inherit_meeting_access_from_secretariat_role(
     with TestClient(app) as secretariat_client:
         login(secretariat_client, users["secretariat"])
         meeting_data = create_meeting(secretariat_client)
+        meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        assert (
+            secretariat_client.post(
+                f"{meeting_url}/transition", json={"to_status": "LIVE"}
+            ).status_code
+            == 200
+        )
+        create_minutes_revision(secretariat_client, meeting_url, "Notulen terbatas sintetis")
 
     users["super_admin"].roles.append(users["secretariat"].roles[0])
     session.commit()
@@ -863,6 +1099,7 @@ def test_super_admin_cannot_inherit_meeting_access_from_secretariat_role(
 
         assert client.get("/api/v1/meetings").status_code == 403
         assert client.get(f"/api/v1/meetings/{meeting_data['id']}").status_code == 404
+        assert client.get(f"{meeting_url}/minutes-revisions").status_code == 404
         assert (
             client.post(
                 f"/api/v1/meetings/{meeting_data['id']}/transition",
@@ -987,8 +1224,14 @@ def test_manager_legal_can_start_review_and_finalize_a_meeting(
         login(client, users["manager_legal"])
         meeting_data = create_meeting(client)
         meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        agenda = client.post(f"{meeting_url}/agendas", json={"title": "Agenda sintetis"}).json()
         started = client.post(f"{meeting_url}/transition", json={"to_status": "LIVE"})
-        revision = create_minutes_revision(client, meeting_url)
+        revision_response = client.post(
+            f"{meeting_url}/minutes-revisions",
+            json=_structured_minutes_without_decisions(agenda["id"]),
+        )
+        assert revision_response.status_code == 201
+        revision = revision_response.json()
         review = client.post(
             f"{meeting_url}/minutes-reviews",
             json={"minutes_revision_id": revision["id"], "result": "VALID"},
@@ -1002,6 +1245,99 @@ def test_manager_legal_can_start_review_and_finalize_a_meeting(
     meeting = session.get(Meeting, UUID(meeting_data["id"]))
     assert meeting is not None
     assert meeting.status is MeetingStatus.FINAL
+
+
+@pytest.mark.parametrize(
+    "legacy_content",
+    [
+        "Notulen berisi pembahasan umum.",
+        "Diputuskan agar unit terkait menyusun laporan tindak lanjut.",
+    ],
+)
+def test_active_legacy_minutes_must_be_restructured_before_finalization(
+    meeting_context: tuple[Session, dict[str, User]],
+    legacy_content: str,
+) -> None:
+    session, users = meeting_context
+    with TestClient(app) as client:
+        login(client, users["secretariat"])
+        meeting_data = create_meeting(client, notetaker_id=users["secretariat"].id)
+        meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        assert (
+            client.post(f"{meeting_url}/transition", json={"to_status": "LIVE"}).status_code == 200
+        )
+        revision = create_minutes_revision(client, meeting_url, content=legacy_content)
+        early_finalization = client.post(f"{meeting_url}/transition", json={"to_status": "FINAL"})
+        review = client.post(
+            f"{meeting_url}/minutes-reviews",
+            json={"minutes_revision_id": revision["id"], "result": "VALID"},
+        )
+        finalization = client.post(f"{meeting_url}/transition", json={"to_status": "FINAL"})
+        history = client.get(f"{meeting_url}/minutes-revisions")
+
+    assert early_finalization.status_code == 409
+    assert "new structured (format 2) revision" in early_finalization.json()["detail"].casefold()
+    assert review.status_code == 201
+    assert finalization.status_code == 409
+    assert "new structured (format 2) revision" in finalization.json()["detail"].casefold()
+    assert history.status_code == 200
+    assert len(history.json()) == 1
+    assert history.json()[0]["id"] == revision["id"]
+    assert history.json()[0]["content"] == legacy_content
+    meeting = session.get(Meeting, UUID(meeting_data["id"]))
+    assert meeting is not None
+    assert meeting.status is MeetingStatus.LIVE
+    assert session.query(MeetingStatusEvent).count() == 1
+
+
+def test_secretariat_can_append_and_finalize_a_reviewed_v2_revision_after_v1(
+    meeting_context: tuple[Session, dict[str, User]],
+) -> None:
+    session, users = meeting_context
+    with TestClient(app) as client:
+        login(client, users["secretariat"])
+        meeting_data = create_meeting(client, notetaker_id=users["secretariat"].id)
+        meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        agenda = client.post(f"{meeting_url}/agendas", json={"title": "Agenda sintetis"}).json()
+        assert (
+            client.post(f"{meeting_url}/transition", json={"to_status": "LIVE"}).status_code == 200
+        )
+        legacy_revision = create_minutes_revision(
+            client, meeting_url, content="Catatan legacy yang telah ditinjau manual."
+        )
+        blocked = client.post(f"{meeting_url}/transition", json={"to_status": "FINAL"})
+        structured_response = client.post(
+            f"{meeting_url}/minutes-revisions",
+            json=_structured_minutes_without_decisions(
+                agenda["id"],
+                base_revision_id=legacy_revision["id"],
+                text_value="Hasil peninjauan manual.",
+            ),
+        )
+        assert structured_response.status_code == 201
+        structured_revision = structured_response.json()
+        review = client.post(
+            f"{meeting_url}/minutes-reviews",
+            json={
+                "minutes_revision_id": structured_revision["id"],
+                "result": "VALID",
+            },
+        )
+        finalization = client.post(f"{meeting_url}/transition", json={"to_status": "FINAL"})
+        history = client.get(f"{meeting_url}/minutes-revisions")
+
+    assert blocked.status_code == 409
+    assert review.status_code == 201
+    assert finalization.status_code == 200, finalization.text
+    assert [(item["format_version"], item["content"]) for item in history.json()] == [
+        (1, "Catatan legacy yang telah ditinjau manual."),
+        (2, None),
+    ]
+    assert history.json()[1]["id"] == structured_revision["id"]
+    meeting = session.get(Meeting, UUID(meeting_data["id"]))
+    assert meeting is not None
+    assert meeting.status is MeetingStatus.FINAL
+    assert session.query(MeetingStatusEvent).count() == 2
 
 
 def test_finalization_requires_verifiable_minutes_review_and_illegal_transitions_are_rejected(
@@ -1042,9 +1378,15 @@ def test_secretariat_minutes_review_is_attributable_and_unlocks_finalization(
         login(client, users["secretariat"])
         meeting_data = create_meeting(client, notetaker_id=users["secretariat"].id)
         meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        agenda = client.post(f"{meeting_url}/agendas", json={"title": "Agenda sintetis"}).json()
         started = client.post(f"{meeting_url}/transition", json={"to_status": "LIVE"})
         assert started.status_code == 200
-        revision = create_minutes_revision(client, meeting_url)
+        revision_response = client.post(
+            f"{meeting_url}/minutes-revisions",
+            json=_structured_minutes_without_decisions(agenda["id"]),
+        )
+        assert revision_response.status_code == 201
+        revision = revision_response.json()
 
         review = client.post(
             f"{meeting_url}/minutes-reviews",
@@ -1068,7 +1410,7 @@ def test_secretariat_minutes_review_is_attributable_and_unlocks_finalization(
 
         finalized = client.post(f"{meeting_url}/transition", json={"to_status": "FINAL"})
 
-    assert finalized.status_code == 200
+    assert finalized.status_code == 200, finalized.text
     assert finalized.json()["status"] == "FINAL"
     meeting = session.get(Meeting, UUID(meeting_data["id"]))
     assert meeting is not None
@@ -1085,10 +1427,16 @@ def test_latest_invalid_minutes_review_blocks_finalization_until_rechecked(
         login(client, users["secretariat"])
         meeting_data = create_meeting(client, notetaker_id=users["secretariat"].id)
         meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        agenda = client.post(f"{meeting_url}/agendas", json={"title": "Agenda sintetis"}).json()
         assert (
             client.post(f"{meeting_url}/transition", json={"to_status": "LIVE"}).status_code == 200
         )
-        revision = create_minutes_revision(client, meeting_url)
+        revision_response = client.post(
+            f"{meeting_url}/minutes-revisions",
+            json=_structured_minutes_without_decisions(agenda["id"]),
+        )
+        assert revision_response.status_code == 201
+        revision = revision_response.json()
 
         rejected = client.post(
             f"{meeting_url}/minutes-reviews",
@@ -1334,7 +1682,7 @@ def test_core_user_appends_revision_and_stale_base_is_rejected(
             == 200
         )
 
-        login(notetaker_client, users["rector"])
+        login(notetaker_client, users["warek"])
         revision_url = f"{meeting_url}/minutes-revisions"
         first = notetaker_client.post(
             revision_url,
@@ -1343,7 +1691,7 @@ def test_core_user_appends_revision_and_stale_base_is_rejected(
         assert first.status_code == 201
         first_data = first.json()
         assert first_data["revision_number"] == 1
-        assert first_data["created_by_id"] == str(users["rector"].id)
+        assert first_data["created_by_id"] == str(users["warek"].id)
 
         second = notetaker_client.post(
             revision_url,
@@ -1387,6 +1735,9 @@ def test_revision_change_makes_review_stale_until_latest_revision_is_reviewed(
             notetaker_id=users["rector"].id,
         )
         meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        agenda = secretariat_client.post(
+            f"{meeting_url}/agendas", json={"title": "Agenda sintetis"}
+        ).json()
         assert (
             secretariat_client.post(
                 f"{meeting_url}/transition", json={"to_status": "LIVE"}
@@ -1394,11 +1745,11 @@ def test_revision_change_makes_review_stale_until_latest_revision_is_reviewed(
             == 200
         )
 
-        login(notetaker_client, users["rector"])
+        login(notetaker_client, users["warek"])
         revision_url = f"{meeting_url}/minutes-revisions"
         revision_one = notetaker_client.post(
             revision_url,
-            json={"content": "Notulen awal", "base_revision_id": None},
+            json=_structured_minutes_without_decisions(agenda["id"]),
         )
         assert revision_one.status_code == 201
         revision_one_id = revision_one.json()["id"]
@@ -1411,7 +1762,11 @@ def test_revision_change_makes_review_stale_until_latest_revision_is_reviewed(
 
         revision_two = notetaker_client.post(
             revision_url,
-            json={"content": "Notulen diperbarui", "base_revision_id": revision_one_id},
+            json=_structured_minutes_without_decisions(
+                agenda["id"],
+                base_revision_id=revision_one_id,
+                text_value="Notulen diperbarui",
+            ),
         )
         assert revision_two.status_code == 201
         stale_review = secretariat_client.post(
@@ -1483,6 +1838,9 @@ def test_minutes_revision_access_excludes_restricted_roles_and_validates_input(
             == 200
         )
         revision_url = f"{meeting_url}/minutes-revisions"
+        initial_revision = create_minutes_revision(
+            secretariat_client, meeting_url, "Notulen privat"
+        )
 
         login(notetaker_client, users["rector"])
         blank = notetaker_client.post(
@@ -1491,16 +1849,20 @@ def test_minutes_revision_access_excludes_restricted_roles_and_validates_input(
         )
         created = notetaker_client.post(
             revision_url,
-            json={"content": "Notulen privat", "base_revision_id": None},
+            json={
+                "content": "Notulen oleh Rektor",
+                "base_revision_id": initial_revision["id"],
+            },
         )
-        assert created.status_code == 201
+        assert created.status_code == 403
+        read_revisions = notetaker_client.get(revision_url)
         missing_base = notetaker_client.post(revision_url, json={"content": "Tanpa base"})
         notetaker_client.headers.pop("X-CSRF-Token")
         missing_csrf = notetaker_client.post(
             revision_url,
             json={
                 "content": "Perubahan tanpa CSRF",
-                "base_revision_id": created.json()["id"],
+                "base_revision_id": initial_revision["id"],
             },
         )
 
@@ -1509,7 +1871,7 @@ def test_minutes_revision_access_excludes_restricted_roles_and_validates_input(
             revision_url,
             json={
                 "content": "Revisi pengguna inti lain",
-                "base_revision_id": created.json()["id"],
+                "base_revision_id": initial_revision["id"],
             },
         )
         login(pic_client, users["pic"])
@@ -1521,10 +1883,13 @@ def test_minutes_revision_access_excludes_restricted_roles_and_validates_input(
     assert blank.status_code == 422
     assert missing_base.status_code == 422
     assert missing_csrf.status_code == 403
-    assert other_core_editor.status_code == 201
+    assert read_revisions.status_code == 200
+    assert read_revisions.json()[0]["content"] == "Notulen privat"
+    assert other_core_editor.status_code == 403
     assert pic_read.status_code == 404
     assert admin_read.status_code == 404
     assert anonymous_read.status_code == 401
+    assert session.query(MinutesRevision).count() == 1
     assert session.query(MinutesReview).count() == 0
 
 
@@ -1551,6 +1916,14 @@ def _structured_minutes_payload(
             }
         ],
     }
+
+
+def _structured_minutes_without_decisions(
+    agenda_id: str, base_revision_id: str | None = None, text_value: str = "Pembahasan sintetis"
+) -> StructuredMinutesPayload:
+    payload = _structured_minutes_payload(agenda_id, base_revision_id, text_value)
+    payload["discussions"][0]["decisions"] = []
+    return payload
 
 
 def test_structured_minutes_revision_round_trips_agenda_discussion_and_decision(
@@ -1816,11 +2189,19 @@ def test_structured_minutes_keep_csrf_and_live_core_role_authorization(
             json=_structured_minutes_payload(agenda["id"]),
         )
 
-    with TestClient(app) as rector_client:
-        login(rector_client, users["other_rector"])
-        other_core_editor = rector_client.post(
+    with TestClient(app) as warek_client:
+        login(warek_client, users["warek"])
+        warek_editor = warek_client.post(
             f"{live_url}/minutes-revisions",
             json=_structured_minutes_payload(agenda["id"]),
+        )
+    with TestClient(app) as rector_client:
+        login(rector_client, users["other_rector"])
+        denied_rektor_edit = rector_client.post(
+            f"{live_url}/minutes-revisions",
+            json=_structured_minutes_payload(
+                agenda["id"], base_revision_id=warek_editor.json()["id"]
+            ),
         )
 
     with TestClient(app) as draft_client:
@@ -1838,7 +2219,8 @@ def test_structured_minutes_keep_csrf_and_live_core_role_authorization(
         )
 
     assert missing_csrf.status_code == 403
-    assert other_core_editor.status_code == 201
+    assert warek_editor.status_code == 201
+    assert denied_rektor_edit.status_code == 403
     assert not_live.status_code == 409
 
 
@@ -1852,7 +2234,7 @@ def test_structured_review_and_finalization_remain_bound_to_the_active_revision(
         meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
         agenda = client.post(f"{meeting_url}/agendas", json={"title": "Agenda"}).json()
         client.post(f"{meeting_url}/transition", json={"to_status": "LIVE"})
-        login(notetaker_client, users["rector"])
+        login(notetaker_client, users["warek"])
         first = notetaker_client.post(
             f"{meeting_url}/minutes-revisions",
             json=_structured_minutes_payload(agenda["id"]),
@@ -2060,7 +2442,7 @@ def test_decision_brief_requires_csrf_and_denies_rektor_creation(
     assert hidden_admin_create.status_code == 404
 
 
-def test_decision_brief_approval_requires_final_valid_and_records_one_approver(
+def test_decision_brief_approval_must_precede_final_and_records_one_approver(
     meeting_context: tuple[Session, dict[str, User]],
 ) -> None:
     session, users = meeting_context
@@ -2072,6 +2454,11 @@ def test_decision_brief_approval_requires_final_valid_and_records_one_approver(
             notetaker_id=users["secretariat"].id,
         )
         meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        chairperson = secretariat_client.post(
+            f"{meeting_url}/participants",
+            json={"user_id": str(users["rector"].id)},
+        )
+        assert chairperson.status_code == 201
         agenda = secretariat_client.post(
             f"{meeting_url}/agendas",
             json={"title": "Agenda approval sintetis"},
@@ -2106,7 +2493,7 @@ def test_decision_brief_approval_requires_final_valid_and_records_one_approver(
             f"{meeting_url}/minutes-reviews",
             json={"minutes_revision_id": revision["id"], "result": "VALID"},
         )
-        finalized = secretariat_client.post(
+        finalization_without_approval = secretariat_client.post(
             f"{meeting_url}/transition", json={"to_status": "FINAL"}
         )
 
@@ -2154,11 +2541,29 @@ def test_decision_brief_approval_requires_final_valid_and_records_one_approver(
         approved = rector_client.post(f"{second_brief_url}/approve")
         history = rector_client.get(f"{meeting_url}/decision-briefs")
 
+    assert approved.status_code == 200, f"{approved.text}; history={history.json()}"
+
+    with TestClient(app) as secretariat_client:
+        login(secretariat_client, users["secretariat"])
+        finalized = secretariat_client.post(
+            f"{meeting_url}/transition", json={"to_status": "FINAL"}
+        )
+        late_snapshot = secretariat_client.post(
+            f"{meeting_url}/decision-briefs",
+            json={
+                "source_minutes_revision_id": revision["id"],
+                "summary": "Perubahan setelah final",
+                "decisions": [{"decision_id": decision["id"], "priority": "Utama"}],
+            },
+        )
+
     assert before_final.status_code == 409
     assert invalid_review.status_code == 201
     assert invalid_review_submit.status_code == 409
     assert valid_review.status_code == 201
-    assert finalized.status_code == 200
+    assert finalization_without_approval.status_code == 409
+    assert finalized.status_code == 200, finalized.text
+    assert late_snapshot.status_code == 409
     assert submitted.status_code == 200
     assert self_approval.status_code == 403
     assert self_rejection.status_code == 403
@@ -2227,6 +2632,93 @@ def test_decision_brief_approval_requires_final_valid_and_records_one_approver(
     )
 
 
+def test_previous_revision_brief_approval_does_not_unlock_finalization(
+    meeting_context: tuple[Session, dict[str, User]],
+) -> None:
+    session, users = meeting_context
+    with TestClient(app) as secretariat_client:
+        login(secretariat_client, users["secretariat"])
+        meeting_data = create_meeting(
+            secretariat_client,
+            chairperson_id=users["rector"].id,
+            notetaker_id=users["secretariat"].id,
+        )
+        meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        chairperson = secretariat_client.post(
+            f"{meeting_url}/participants",
+            json={"user_id": str(users["rector"].id)},
+        )
+        assert chairperson.status_code == 201
+        agenda = secretariat_client.post(
+            f"{meeting_url}/agendas",
+            json={"title": "Agenda revisi sintetis"},
+        ).json()
+        assert (
+            secretariat_client.post(
+                f"{meeting_url}/transition", json={"to_status": "LIVE"}
+            ).status_code
+            == 200
+        )
+        first_revision = secretariat_client.post(
+            f"{meeting_url}/minutes-revisions",
+            json=_structured_minutes_payload(agenda["id"]),
+        ).json()
+        first_decision = first_revision["discussions"][0]["decisions"][0]
+        brief = secretariat_client.post(
+            f"{meeting_url}/decision-briefs",
+            json={
+                "source_minutes_revision_id": first_revision["id"],
+                "summary": "Brief untuk revisi pertama.",
+                "decisions": [{"decision_id": first_decision["id"], "priority": "Utama"}],
+            },
+        ).json()
+        first_review = secretariat_client.post(
+            f"{meeting_url}/minutes-reviews",
+            json={"minutes_revision_id": first_revision["id"], "result": "VALID"},
+        )
+        submitted = secretariat_client.post(f"{meeting_url}/decision-briefs/{brief['id']}/submit")
+        assert first_review.status_code == 201
+        assert submitted.status_code == 200
+
+    with TestClient(app) as rector_client:
+        login(rector_client, users["rector"])
+        approved = rector_client.post(f"{meeting_url}/decision-briefs/{brief['id']}/approve")
+
+    with TestClient(app) as secretariat_client:
+        login(secretariat_client, users["secretariat"])
+        second_revision = secretariat_client.post(
+            f"{meeting_url}/minutes-revisions",
+            json=_structured_minutes_payload(
+                agenda["id"],
+                base_revision_id=first_revision["id"],
+                text_value="Pembahasan revisi kedua.",
+            ),
+        )
+        assert second_revision.status_code == 201
+        second_review = secretariat_client.post(
+            f"{meeting_url}/minutes-reviews",
+            json={
+                "minutes_revision_id": second_revision.json()["id"],
+                "result": "VALID",
+            },
+        )
+        finalization = secretariat_client.post(
+            f"{meeting_url}/transition", json={"to_status": "FINAL"}
+        )
+        brief_history = secretariat_client.get(f"{meeting_url}/decision-briefs")
+
+    assert approved.status_code == 200
+    assert second_review.status_code == 201
+    assert finalization.status_code == 409
+    assert "active decision brief" in finalization.json()["detail"].casefold()
+    assert brief_history.status_code == 200
+    assert brief_history.json()[0]["source_minutes_revision_id"] == first_revision["id"]
+    assert brief_history.json()[0]["approval_state"] == "APPROVED"
+    meeting = session.get(Meeting, UUID(meeting_data["id"]))
+    assert meeting is not None
+    assert meeting.status is MeetingStatus.LIVE
+
+
 def test_manager_legal_can_approve_pending_decision_brief(
     meeting_context: tuple[Session, dict[str, User]],
 ) -> None:
@@ -2264,12 +2756,6 @@ def test_manager_legal_can_approve_pending_decision_brief(
             ).status_code
             == 201
         )
-        assert (
-            secretariat_client.post(
-                f"{meeting_url}/transition", json={"to_status": "FINAL"}
-            ).status_code
-            == 200
-        )
         brief = secretariat_client.post(
             f"{meeting_url}/decision-briefs",
             json={
@@ -2289,6 +2775,12 @@ def test_manager_legal_can_approve_pending_decision_brief(
 
     assert submitted.status_code == 200
     assert approved.status_code == 200
+    with TestClient(app) as secretariat_client:
+        login(secretariat_client, users["secretariat"])
+        finalized = secretariat_client.post(
+            f"{meeting_url}/transition", json={"to_status": "FINAL"}
+        )
+    assert finalized.status_code == 200
     assert manager_legal_notifications["unread_count"] == 1
     assert (
         manager_legal_notifications["items"][0]["notification_type"]
@@ -2300,6 +2792,48 @@ def test_manager_legal_can_approve_pending_decision_brief(
     assert approval_event["event_type"] == "APPROVED"
     assert approval_event["actor_user_id"] == str(users["manager_legal"].id)
     assert approval_event["actor_roles"] == ["MANAGER_LEGAL"]
+
+
+def test_structured_minutes_can_have_a_discussion_without_an_agenda(
+    meeting_context: tuple[Session, dict[str, User]],
+) -> None:
+    session, users = meeting_context
+    with TestClient(app) as client:
+        login(client, users["secretariat"])
+        meeting_data = create_meeting(client)
+        meeting_url = f"/api/v1/meetings/{meeting_data['id']}"
+        assert (
+            client.post(f"{meeting_url}/transition", json={"to_status": "LIVE"}).status_code == 200
+        )
+        revision = client.post(
+            f"{meeting_url}/minutes-revisions",
+            json={
+                "format_version": 2,
+                "content": None,
+                "base_revision_id": None,
+                "discussions": [
+                    {
+                        "agenda_id": None,
+                        "subject": "Pembahasan tanpa agenda",
+                        "content": "Catatan rapat sintetis",
+                        "decisions": [
+                            {
+                                "decision_text": "Tindak lanjut sintetis",
+                                "output_expected": "Laporan",
+                                "target_date": "2026-12-01",
+                                "is_action_item": True,
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+
+    assert revision.status_code == 201, revision.text
+    discussion = revision.json()["discussions"][0]
+    assert discussion["agenda_id"] is None
+    assert discussion["subject"] == "Pembahasan tanpa agenda"
+    assert session.query(MinutesRevision).count() == 1
 
 
 def test_decision_brief_workflow_notifies_direct_reviewer_and_author_only(
@@ -2340,12 +2874,6 @@ def test_decision_brief_workflow_notifies_direct_reviewer_and_author_only(
                 json={"minutes_revision_id": revision["id"], "result": "VALID"},
             ).status_code
             == 201
-        )
-        assert (
-            secretariat_client.post(
-                f"{meeting_url}/transition", json={"to_status": "FINAL"}
-            ).status_code
-            == 200
         )
         brief = secretariat_client.post(
             f"{meeting_url}/decision-briefs",

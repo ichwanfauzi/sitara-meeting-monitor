@@ -16,6 +16,7 @@ from app.schemas.dispositions import (
     DispositionTargetDirectoryResponse,
 )
 from app.services.dispositions import (
+    DispositionMeetingArchived,
     DispositionNotFound,
     DispositionPermissionDenied,
     DispositionPersistenceError,
@@ -129,6 +130,11 @@ def post_disposition(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Meeting not found",
+        ) from error
+    except DispositionMeetingArchived as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Dispositions cannot be changed after the meeting is archived",
         ) from error
     except DispositionPermissionDenied as error:
         raise HTTPException(

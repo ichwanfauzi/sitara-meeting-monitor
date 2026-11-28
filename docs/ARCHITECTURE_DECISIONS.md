@@ -213,7 +213,7 @@ Brief content immutable and record workflow state as append-only events bound
 to the exact Brief version and source minutes revision. Only a meeting-scoped
 Secretariat, Manager Legal, Rektor, or Warek user may submit; submission is
 allowed when performed by the version author or an authorized approver.
-Submission requires a `FINAL` meeting and a `VALID` review of that exact source
+Submission requires a `LIVE` meeting and a `VALID` review of that exact source
 revision. One eligible non-author may approve or reject a pending version;
 rejection requires a reason. The author may withdraw only while pending, and
 corrected content must be saved as a new version. Workflow and central audit
@@ -232,6 +232,34 @@ suite against an explicitly approved disposable database: 18 tests passed,
 including append-only `TRUNCATE` protection. Browser E2E remains unverified.
 Database owners/superusers can still alter the schema or triggers; the
 controls do not claim absolute immutability.
+
+## ADR-032: Finalization and archive lifecycle gates
+
+**Decision (2026-11-27):** Create and approve Decision Brief versions while the
+meeting is `LIVE`. Finalization requires the latest valid minutes review for
+the active revision and, only when that revision contains decisions, an
+approved latest Decision Brief version bound to that same revision. Once the
+meeting is `FINAL`, minutes and Decision Brief content are read-only while
+Action Item work continues. Archiving is allowed only after every active
+Action Item is `SELESAI`; an `ARCHIVED` meeting rejects all business mutations
+and remains readable.
+
+An active format v1 minutes revision cannot be finalized, even when its free
+text has a valid review. Secretariat must manually review its contents and
+append a new format v2 revision; the legacy revision remains unchanged and
+readable. The new active revision must itself receive a valid review, and any
+Decision Brief approval must be bound to that revision.
+
+**Reason:** Finalization freezes the authoritative meeting documents without
+blocking operational follow-up. Archiving must not strand unfinished work or
+permit later changes to a closed meeting.
+
+**Impact:** The lifecycle gates are enforced by backend services and exposed
+through the existing APIs; no API contract or database schema is changed by
+the workflow rules. Agenda-less structured minutes use nullable agenda
+references, which require migration `0032_optional_minutes_agenda`; downgrade
+refuses to discard agenda-less discussions. This decision extends ADR-001's
+transition guard and ADR-013's Decision Brief approval workflow.
 
 ## ADR-014: Isolated synthetic PIC demo seed
 
@@ -683,3 +711,116 @@ without conflating proposed PICs with authorized operational assignments.
 **Impact:** Migration `0029_minutes_supporting_pic` adds a nullable,
 length-limited field to `minutes_decisions`; its downgrade refuses to discard
 stored suggestions.
+
+## ADR-030: Rektor read-only for meeting setup and minutes
+
+**Decision (2026-11-27):** Active Rektor users may read all Rapim metadata,
+minutes, and Decision Briefs but may not create meetings, change meeting
+metadata, manage agendas or participants, or append minutes revisions. Since
+minutes revisions are complete immutable snapshots, this also prevents
+changing structured discussions and decisions through the minutes API.
+Secretariat and Manager Legal retain their existing meeting-management and
+minutes-editing authority; Warek retains the existing meeting-management and
+LIVE minutes-editing scope. PIC and Super Admin remain denied full minutes
+content, including on mixed-role accounts.
+
+Decision Brief workflow permissions, including the existing Rektor review and
+approval scope, are unchanged. Notetaker identity remains attribution only.
+No API or database schema change is required.
+
+**Reason:** Rektor's meeting and minutes access is for oversight and reading;
+content and setup changes remain with operational managers and authorized
+Warek contributors.
+
+**Impact:** `MEETING_EDITOR_ROLES` no longer includes `REKTOR_ROLE`, and the
+service and endpoint checks continue to enforce the same boundary. This
+decision supersedes the Rektor minutes-edit permission in ADR-018 and ADR-021;
+it does not alter Rektor's read scope or Decision Brief review/approval rights.
+
+## ADR-031: Action Item PIC assignment and progress authority
+
+**Decision (2026-11-27):** Action Item PIC is a task assignment, not a
+dedicated operational account role. Only an active account with a current
+assignment to that Action Item may submit progress or evidence; Rektor/Warek
+reporting scope remains read-only. Super Admin remains denied. Progress does
+not change official status. Active Secretariat and Manager Legal users retain
+official-status authority even when assigned; assignment alone does not grant
+that authority. The existing safeguard that prevents an assigned reviewer
+from verifying a completion request for their own Action Item remains.
+
+PIC candidates are active users in the approved seven-user core roster or an
+external name. An origin unit is optional provenance; when supplied for an
+account, it must match an active unit membership. Existing origin-unit values
+and assignment history are preserved. Supporting assignments may be added
+through the existing versioned assignment endpoint, with the latest Action
+Item version used for each subsequent assignment. No database schema, API
+contract, or dependency change is required.
+
+**Reason:** Assignment—not a role label or reporting relationship—determines
+who may report on a task. Unit provenance may be recorded when useful but is
+not a prerequisite for accountability.
+
+**Impact:** This decision supersedes the account-role and unit-membership
+requirements for Action Item PIC assignments in ADR-016 and ADR-021. It does
+not change restricted minutes/Decision Brief access or organization reporting
+scope used for task reads.
+
+## ADR-033: Preserve long Alembic revision identity
+
+**Decision (2026-11-27):** Keep the historical revision ID
+`0031_super_admin_account_management` unchanged. The migration widens
+`alembic_version.version_num` from `VARCHAR(32)` to `VARCHAR(64)` on PostgreSQL
+before Alembic stamps that revision. SQLite keeps its existing declaration
+because it does not enforce the `VARCHAR` length. Downgrade retains the wider
+Alembic bookkeeping column.
+
+**Reason:** Alembic has no `version_table_size` configuration option, and
+renaming a revision can make databases already stamped with its current ID
+unresolvable. Widening the version column preserves that identity while
+allowing PostgreSQL to record it.
+
+**Compatibility and verification:** The known local `sitara_dev` database is
+at `0030_action_item_status_audit`; no PostgreSQL test URL is configured, and
+production migration rollout remains unverified. A disposable PostgreSQL 16
+database upgraded from empty to `0032_optional_minutes_agenda`, downgraded to
+`0030_action_item_status_audit`, and upgraded again successfully. Existing
+database targets outside this workspace must be inventoried before rollout.
+
+## ADR-034: Allowlisted local Super Admin break-glass recovery
+
+**Decision (2026-11-28):** Provide `python -m app.break_glass_recovery` as a
+local interactive CLI only. It accepts only `APP_ENV=testing` and verifies the
+live SQLAlchemy connection against the exact Stage 4.4 fingerprint:
+database `sitara-stage44-e7761be7_test`, role `sitara_stage44`, server
+`192.168.128.2:5432`, PostgreSQL `16.15`, system identifier
+`7712941118774767650`. No command-line bypass or HTTP endpoint is provided.
+Only an existing, active account with exactly the `SUPER_ADMIN` role is
+eligible. The operator must provide a reason and type an account-specific
+confirmation.
+
+The CLI generates an ephemeral password in memory, uses the application
+password hasher, requires a password change at next login, revokes all active
+sessions, and records `user.password_recovered` with actor `SYSTEM`. Account,
+session, and audit changes share one transaction; the password is written once
+to an interactive local terminal only after commit. The audit payload contains
+the target, reason, and forced-change state, never a password or hash.
+
+The CLI does not authenticate or identify the human operator. Recovery therefore
+requires external authorization, time-limited access to the API container and
+database credentials, and a separate access-controlled operator log containing
+the approver, operator, target, reason, time, and outcome. The `SYSTEM` audit
+actor must not be interpreted as operator attribution.
+
+**Reason:** Existing HTTP password reset requires an authenticated Super Admin
+session and CSRF, which is not a recovery path when that credential is lost.
+The exact server fingerprint prevents a testing label or database name alone
+from authorizing a recovery against another environment.
+
+**Impact:** Migration `0033_break_glass_recovery` extends audit action and
+actor constraints after the preserved migration `0032_optional_minutes_agenda`.
+Downgrade refuses while recovery events exist. Unit and migration tests use
+isolated SQLite databases; CI additionally verifies the migration on a fresh
+PostgreSQL 16 service using a non-superuser `pg_monitor` role. This does not
+verify Stage 4.4's exact role grants or fingerprint, and no test executes the
+recovery CLI against Stage 4.4. Actual recovery remains a separately authorized
+operation with external operator attribution.

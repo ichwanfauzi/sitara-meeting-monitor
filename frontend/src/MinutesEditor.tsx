@@ -18,7 +18,7 @@ type LoadState = 'loading' | 'ready' | 'empty' | 'failed';
 type SaveState = 'clean' | 'saved' | 'saving' | 'conflict' | 'statusChanged' | 'error' | 'reloaded';
 
 interface DiscussionDraft {
-  agenda_id: string;
+  agenda_id: string | null;
   subject: string;
   content: string;
   decisions: DecisionDraft[];
@@ -122,7 +122,7 @@ function isValidStructuredDraft(discussions: DiscussionDraft[]): boolean {
 }
 
 interface MinutesTableRow {
-  agenda: MeetingSummary['agendas'][number];
+  agenda: MeetingSummary['agendas'][number] | null;
   discussion: DiscussionDraft | null;
   discussionIndex: number | null;
 }
@@ -131,7 +131,7 @@ function tableRowsForMeeting(
   meeting: MeetingSummary,
   discussions: DiscussionDraft[],
 ): MinutesTableRow[] {
-  return meeting.agendas.flatMap<MinutesTableRow>((agenda) => {
+  const agendaRows = meeting.agendas.flatMap<MinutesTableRow>((agenda) => {
     const agendaDiscussions = discussions
       .map((discussion, discussionIndex) => ({ discussion, discussionIndex }))
       .filter(({ discussion }) => discussion.agenda_id === agenda.id);
@@ -151,6 +151,13 @@ function tableRowsForMeeting(
       discussionIndex,
     }));
   });
+  const agendaLessRows = discussions.flatMap<MinutesTableRow>((discussion, discussionIndex) =>
+    discussion.agenda_id === null ? [{ agenda: null, discussion, discussionIndex }] : [],
+  );
+  if (meeting.agendas.length === 0 && agendaLessRows.length === 0) {
+    return [{ agenda: null, discussion: null, discussionIndex: null }];
+  }
+  return [...agendaRows, ...agendaLessRows];
 }
 
 function updateDecision(
@@ -185,203 +192,258 @@ function MinutesGuidedEditor({
     discussionIndex: number,
     update: (discussion: DiscussionDraft) => DiscussionDraft,
   ) => void;
-  onAddDiscussion: (agendaId: string) => void;
+  onAddDiscussion: (agendaId: string | null) => void;
   onRemoveDiscussion: (discussionIndex: number) => void;
 }) {
   const fieldsDisabled = !canEdit || loadingRevisions || saveState === 'saving';
   const actionsDisabled = !canEdit || saveState === 'saving';
+  const agendaGroups = [
+    ...meeting.agendas,
+    ...(meeting.agendas.length === 0 ||
+    discussions.some((discussion) => discussion.agenda_id === null)
+      ? [{ id: null, agenda_number: null, title: 'Pembahasan tanpa agenda' }]
+      : []),
+  ];
 
   return (
     <section className="minutes-guided-form" aria-label="Form pengisian hasil rapat" tabIndex={0}>
-      {meeting.agendas.length === 0 ? (
-        <p className="minutes-form-empty">
-          Tambahkan agenda pada data rapat sebelum mengisi hasil rapat.
-        </p>
-      ) : (
-        meeting.agendas.map((agenda) => {
-          const agendaDiscussions = discussions.flatMap((discussion, discussionIndex) =>
-            discussion.agenda_id === agenda.id ? [{ discussion, discussionIndex }] : [],
-          );
-          const agendaHeadingId = `minutes-agenda-heading-${agenda.id}`;
+      {agendaGroups.map((agenda) => {
+        const agendaDiscussions = discussions.flatMap((discussion, discussionIndex) =>
+          discussion.agenda_id === agenda.id ? [{ discussion, discussionIndex }] : [],
+        );
+        const agendaLabel =
+          agenda.agenda_number === null ? 'tanpa agenda' : `agenda ${agenda.agenda_number}`;
+        const agendaHeadingId = `minutes-agenda-heading-${agenda.id ?? 'none'}`;
 
-          return (
-            <section
-              className="minutes-agenda-card"
-              key={agenda.id}
-              aria-labelledby={agendaHeadingId}
-            >
-              <header className="minutes-agenda-heading">
-                <span>Agenda {agenda.agenda_number}</span>
-                <h3 id={agendaHeadingId}>{agenda.title}</h3>
-              </header>
-              {agendaDiscussions.length === 0 ? (
-                <div className="minutes-agenda-empty">
-                  <p>Belum ada pokok bahasan untuk agenda ini.</p>
-                  <button
-                    className="button button--secondary minutes-row-action"
-                    disabled={actionsDisabled}
-                    onClick={() => onAddDiscussion(agenda.id)}
-                    type="button"
-                  >
-                    Isi pokok bahasan
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div className="minutes-guided-discussions">
-                    {agendaDiscussions.map(({ discussion, discussionIndex }, index) => {
-                      const discussionHeadingId = `minutes-discussion-heading-${discussionIndex}`;
+        return (
+          <section
+            className="minutes-agenda-card"
+            key={agenda.id ?? 'no-agenda'}
+            aria-labelledby={agendaHeadingId}
+          >
+            <header className="minutes-agenda-heading">
+              <span>
+                {agenda.agenda_number === null ? 'Tanpa agenda' : `Agenda ${agenda.agenda_number}`}
+              </span>
+              <h3 id={agendaHeadingId}>{agenda.title}</h3>
+            </header>
+            {agendaDiscussions.length === 0 ? (
+              <div className="minutes-agenda-empty">
+                <p>Belum ada pokok bahasan untuk agenda ini.</p>
+                <button
+                  className="button button--secondary minutes-row-action"
+                  disabled={actionsDisabled}
+                  onClick={() => onAddDiscussion(agenda.id)}
+                  type="button"
+                >
+                  Isi pokok bahasan
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="minutes-guided-discussions">
+                  {agendaDiscussions.map(({ discussion, discussionIndex }, index) => {
+                    const discussionHeadingId = `minutes-discussion-heading-${discussionIndex}`;
 
-                      return (
-                        <section
-                          className="minutes-guided-discussion"
-                          key={discussionIndex}
-                          aria-labelledby={discussionHeadingId}
-                        >
-                          <div className="minutes-guided-heading">
-                            <h4 id={discussionHeadingId}>Pokok bahasan {index + 1}</h4>
-                            <button
-                              className="button button--secondary minutes-row-action"
-                              disabled={actionsDisabled}
-                              onClick={() => onRemoveDiscussion(discussionIndex)}
-                              type="button"
-                            >
-                              Hapus bahasan
-                            </button>
-                          </div>
-                          <div className="minutes-guided-fields">
-                            <label className="minutes-table-field">
-                              Judul pokok pembahasan
-                              <input
-                                aria-label={
-                                  'Judul pembahasan ' +
-                                  (discussionIndex + 1) +
-                                  ' agenda ' +
-                                  agenda.agenda_number
-                                }
-                                className="minutes-input"
-                                disabled={fieldsDisabled}
-                                maxLength={500}
-                                value={discussion.subject}
-                                onChange={(event) =>
-                                  onUpdateDiscussion(discussionIndex, (current) => ({
-                                    ...current,
-                                    subject: event.target.value,
-                                  }))
-                                }
-                              />
-                            </label>
-                            <label className="minutes-table-field">
-                              Isi pokok pembahasan
-                              <textarea
-                                aria-label={
-                                  'Isi pembahasan ' +
-                                  (discussionIndex + 1) +
-                                  ' agenda ' +
-                                  agenda.agenda_number
-                                }
-                                className="minutes-textarea minutes-entry-textarea"
-                                disabled={fieldsDisabled}
-                                maxLength={100_000}
-                                rows={5}
-                                value={discussion.content}
-                                onChange={(event) =>
-                                  onUpdateDiscussion(discussionIndex, (current) => ({
-                                    ...current,
-                                    content: event.target.value,
-                                  }))
-                                }
-                              />
-                            </label>
-                          </div>
+                    return (
+                      <section
+                        className="minutes-guided-discussion"
+                        key={discussionIndex}
+                        aria-labelledby={discussionHeadingId}
+                      >
+                        <div className="minutes-guided-heading">
+                          <h4 id={discussionHeadingId}>Pokok bahasan {index + 1}</h4>
+                          <button
+                            className="button button--secondary minutes-row-action"
+                            disabled={actionsDisabled}
+                            onClick={() => onRemoveDiscussion(discussionIndex)}
+                            type="button"
+                          >
+                            Hapus bahasan
+                          </button>
+                        </div>
+                        <div className="minutes-guided-fields">
+                          <label className="minutes-table-field">
+                            Judul pokok pembahasan
+                            <input
+                              aria-label={
+                                'Judul pembahasan ' + (discussionIndex + 1) + ' ' + agendaLabel
+                              }
+                              className="minutes-input"
+                              disabled={fieldsDisabled}
+                              maxLength={500}
+                              value={discussion.subject}
+                              onChange={(event) =>
+                                onUpdateDiscussion(discussionIndex, (current) => ({
+                                  ...current,
+                                  subject: event.target.value,
+                                }))
+                              }
+                            />
+                          </label>
+                          <label className="minutes-table-field">
+                            Isi pokok pembahasan
+                            <textarea
+                              aria-label={
+                                'Isi pembahasan ' + (discussionIndex + 1) + ' ' + agendaLabel
+                              }
+                              className="minutes-textarea minutes-entry-textarea"
+                              disabled={fieldsDisabled}
+                              maxLength={100_000}
+                              rows={5}
+                              value={discussion.content}
+                              onChange={(event) =>
+                                onUpdateDiscussion(discussionIndex, (current) => ({
+                                  ...current,
+                                  content: event.target.value,
+                                }))
+                              }
+                            />
+                          </label>
+                        </div>
 
-                          <section className="minutes-guided-decisions">
-                            <h5>Putusan dan arahan</h5>
-                            {discussion.decisions.length === 0 ? (
-                              <p className="minutes-muted">
-                                Belum ada putusan. Tambahkan putusan jika rapat menghasilkan
-                                keputusan atau arahan.
-                              </p>
-                            ) : (
-                              <div className="minutes-guided-decision-list">
-                                {discussion.decisions.map((decision, decisionIndex) => {
-                                  const decisionHeadingId = `minutes-decision-heading-${discussionIndex}-${decisionIndex}`;
+                        <section className="minutes-guided-decisions">
+                          <h5>Putusan dan arahan</h5>
+                          {discussion.decisions.length === 0 ? (
+                            <p className="minutes-muted">
+                              Belum ada putusan. Tambahkan putusan jika rapat menghasilkan keputusan
+                              atau arahan.
+                            </p>
+                          ) : (
+                            <div className="minutes-guided-decision-list">
+                              {discussion.decisions.map((decision, decisionIndex) => {
+                                const decisionHeadingId = `minutes-decision-heading-${discussionIndex}-${decisionIndex}`;
 
-                                  return (
-                                    <section
-                                      className="minutes-guided-decision"
-                                      key={decisionIndex}
-                                      aria-labelledby={decisionHeadingId}
-                                    >
-                                      <div className="minutes-guided-heading">
-                                        <h6 id={decisionHeadingId}>Putusan {decisionIndex + 1}</h6>
-                                        <button
-                                          className="button button--secondary minutes-row-action"
-                                          disabled={actionsDisabled}
-                                          onClick={() =>
-                                            onUpdateDiscussion(discussionIndex, (current) => ({
-                                              ...current,
-                                              decisions: current.decisions.filter(
-                                                (_, itemIndex) => itemIndex !== decisionIndex,
-                                              ),
-                                            }))
-                                          }
-                                          type="button"
-                                        >
-                                          Hapus putusan
-                                        </button>
-                                      </div>
-                                      <label className="minutes-table-field">
-                                        Isi putusan/arahan
-                                        <textarea
-                                          aria-label={
-                                            'Isi putusan ' +
-                                            (decisionIndex + 1) +
-                                            ' pembahasan ' +
-                                            (discussionIndex + 1)
-                                          }
-                                          className="minutes-textarea minutes-entry-textarea"
-                                          disabled={fieldsDisabled}
-                                          maxLength={20_000}
-                                          rows={4}
-                                          value={decision.decision_text}
-                                          onChange={(event) =>
-                                            onUpdateDiscussion(discussionIndex, (current) =>
-                                              updateDecision(current, decisionIndex, (item) => ({
-                                                ...item,
-                                                decision_text: event.target.value,
-                                              })),
-                                            )
-                                          }
-                                        />
-                                      </label>
-                                      <label className="minutes-checkbox-label">
-                                        <input
-                                          checked={decision.is_action_item}
-                                          disabled={fieldsDisabled}
-                                          onChange={(event) =>
-                                            onUpdateDiscussion(discussionIndex, (current) =>
-                                              updateDecision(current, decisionIndex, (item) => ({
-                                                ...item,
-                                                is_action_item: event.target.checked,
-                                              })),
-                                            )
-                                          }
-                                          type="checkbox"
-                                        />
-                                        Memerlukan tindak lanjut
-                                      </label>
-                                      {decision.is_action_item && (
-                                        <div className="minutes-guided-follow-up">
-                                          <h6>Rencana tindak lanjut</h6>
+                                return (
+                                  <section
+                                    className="minutes-guided-decision"
+                                    key={decisionIndex}
+                                    aria-labelledby={decisionHeadingId}
+                                  >
+                                    <div className="minutes-guided-heading">
+                                      <h6 id={decisionHeadingId}>Putusan {decisionIndex + 1}</h6>
+                                      <button
+                                        className="button button--secondary minutes-row-action"
+                                        disabled={actionsDisabled}
+                                        onClick={() =>
+                                          onUpdateDiscussion(discussionIndex, (current) => ({
+                                            ...current,
+                                            decisions: current.decisions.filter(
+                                              (_, itemIndex) => itemIndex !== decisionIndex,
+                                            ),
+                                          }))
+                                        }
+                                        type="button"
+                                      >
+                                        Hapus putusan
+                                      </button>
+                                    </div>
+                                    <label className="minutes-table-field">
+                                      Isi putusan/arahan
+                                      <textarea
+                                        aria-label={
+                                          'Isi putusan ' +
+                                          (decisionIndex + 1) +
+                                          ' pembahasan ' +
+                                          (discussionIndex + 1)
+                                        }
+                                        className="minutes-textarea minutes-entry-textarea"
+                                        disabled={fieldsDisabled}
+                                        maxLength={20_000}
+                                        rows={4}
+                                        value={decision.decision_text}
+                                        onChange={(event) =>
+                                          onUpdateDiscussion(discussionIndex, (current) =>
+                                            updateDecision(current, decisionIndex, (item) => ({
+                                              ...item,
+                                              decision_text: event.target.value,
+                                            })),
+                                          )
+                                        }
+                                      />
+                                    </label>
+                                    <label className="minutes-checkbox-label">
+                                      <input
+                                        checked={decision.is_action_item}
+                                        disabled={fieldsDisabled}
+                                        onChange={(event) =>
+                                          onUpdateDiscussion(discussionIndex, (current) =>
+                                            updateDecision(current, decisionIndex, (item) => ({
+                                              ...item,
+                                              is_action_item: event.target.checked,
+                                            })),
+                                          )
+                                        }
+                                        type="checkbox"
+                                      />
+                                      Memerlukan tindak lanjut
+                                    </label>
+                                    {decision.is_action_item && (
+                                      <div className="minutes-guided-follow-up">
+                                        <h6>Rencana tindak lanjut</h6>
+                                        <label className="minutes-table-field">
+                                          PIC usulan
+                                          <input
+                                            aria-label="PIC usulan"
+                                            className="minutes-input"
+                                            disabled={fieldsDisabled}
+                                            maxLength={300}
+                                            value={decision.pic_suggestion}
+                                            onChange={(event) =>
+                                              onUpdateDiscussion(discussionIndex, (current) =>
+                                                updateDecision(current, decisionIndex, (item) => ({
+                                                  ...item,
+                                                  pic_suggestion: event.target.value,
+                                                })),
+                                              )
+                                            }
+                                          />
+                                        </label>
+                                        <label className="minutes-table-field">
+                                          PIC pendukung (opsional)
+                                          <input
+                                            aria-label="PIC pendukung (opsional)"
+                                            className="minutes-input"
+                                            disabled={fieldsDisabled}
+                                            maxLength={2_000}
+                                            value={decision.supporting_pic_suggestion}
+                                            onChange={(event) =>
+                                              onUpdateDiscussion(discussionIndex, (current) =>
+                                                updateDecision(current, decisionIndex, (item) => ({
+                                                  ...item,
+                                                  supporting_pic_suggestion: event.target.value,
+                                                })),
+                                              )
+                                            }
+                                          />
+                                        </label>
+                                        <label className="minutes-table-field minutes-guided-output">
+                                          Output yang diharapkan
+                                          <textarea
+                                            aria-label="Output yang diharapkan"
+                                            className="minutes-textarea minutes-entry-textarea"
+                                            disabled={fieldsDisabled}
+                                            maxLength={20_000}
+                                            rows={3}
+                                            value={decision.output_expected}
+                                            onChange={(event) =>
+                                              onUpdateDiscussion(discussionIndex, (current) =>
+                                                updateDecision(current, decisionIndex, (item) => ({
+                                                  ...item,
+                                                  output_expected: event.target.value,
+                                                })),
+                                              )
+                                            }
+                                          />
+                                        </label>
+                                        <div className="minutes-guided-target">
                                           <label className="minutes-table-field">
-                                            PIC usulan
-                                            <input
-                                              aria-label="PIC usulan"
+                                            Jenis target penyelesaian
+                                            <select
+                                              aria-label="Jenis target penyelesaian"
                                               className="minutes-input"
                                               disabled={fieldsDisabled}
-                                              maxLength={300}
-                                              value={decision.pic_suggestion}
+                                              value={decision.target_kind}
                                               onChange={(event) =>
                                                 onUpdateDiscussion(discussionIndex, (current) =>
                                                   updateDecision(
@@ -389,66 +451,26 @@ function MinutesGuidedEditor({
                                                     decisionIndex,
                                                     (item) => ({
                                                       ...item,
-                                                      pic_suggestion: event.target.value,
+                                                      target_kind: event.target.value as
+                                                        'DATE' | 'TEXT',
                                                     }),
                                                   ),
                                                 )
                                               }
-                                            />
+                                            >
+                                              <option value="DATE">Tanggal</option>
+                                              <option value="TEXT">Teks manual</option>
+                                            </select>
                                           </label>
                                           <label className="minutes-table-field">
-                                            PIC pendukung (opsional)
-                                            <input
-                                              aria-label="PIC pendukung (opsional)"
-                                              className="minutes-input"
-                                              disabled={fieldsDisabled}
-                                              maxLength={2_000}
-                                              value={decision.supporting_pic_suggestion}
-                                              onChange={(event) =>
-                                                onUpdateDiscussion(discussionIndex, (current) =>
-                                                  updateDecision(
-                                                    current,
-                                                    decisionIndex,
-                                                    (item) => ({
-                                                      ...item,
-                                                      supporting_pic_suggestion: event.target.value,
-                                                    }),
-                                                  ),
-                                                )
-                                              }
-                                            />
-                                          </label>
-                                          <label className="minutes-table-field minutes-guided-output">
-                                            Output yang diharapkan
-                                            <textarea
-                                              aria-label="Output yang diharapkan"
-                                              className="minutes-textarea minutes-entry-textarea"
-                                              disabled={fieldsDisabled}
-                                              maxLength={20_000}
-                                              rows={3}
-                                              value={decision.output_expected}
-                                              onChange={(event) =>
-                                                onUpdateDiscussion(discussionIndex, (current) =>
-                                                  updateDecision(
-                                                    current,
-                                                    decisionIndex,
-                                                    (item) => ({
-                                                      ...item,
-                                                      output_expected: event.target.value,
-                                                    }),
-                                                  ),
-                                                )
-                                              }
-                                            />
-                                          </label>
-                                          <div className="minutes-guided-target">
-                                            <label className="minutes-table-field">
-                                              Jenis target penyelesaian
-                                              <select
-                                                aria-label="Jenis target penyelesaian"
+                                            Target penyelesaian
+                                            {decision.target_kind === 'DATE' ? (
+                                              <input
+                                                aria-label="Target penyelesaian berupa tanggal"
                                                 className="minutes-input"
                                                 disabled={fieldsDisabled}
-                                                value={decision.target_kind}
+                                                type="date"
+                                                value={decision.target_date}
                                                 onChange={(event) =>
                                                   onUpdateDiscussion(discussionIndex, (current) =>
                                                     updateDecision(
@@ -456,115 +478,89 @@ function MinutesGuidedEditor({
                                                       decisionIndex,
                                                       (item) => ({
                                                         ...item,
-                                                        target_kind: event.target.value as
-                                                          'DATE' | 'TEXT',
+                                                        target_date: event.target.value,
                                                       }),
                                                     ),
                                                   )
                                                 }
-                                              >
-                                                <option value="DATE">Tanggal</option>
-                                                <option value="TEXT">Teks manual</option>
-                                              </select>
-                                            </label>
-                                            <label className="minutes-table-field">
-                                              Target penyelesaian
-                                              {decision.target_kind === 'DATE' ? (
-                                                <input
-                                                  aria-label="Target penyelesaian berupa tanggal"
-                                                  className="minutes-input"
-                                                  disabled={fieldsDisabled}
-                                                  type="date"
-                                                  value={decision.target_date}
-                                                  onChange={(event) =>
-                                                    onUpdateDiscussion(discussionIndex, (current) =>
-                                                      updateDecision(
-                                                        current,
-                                                        decisionIndex,
-                                                        (item) => ({
-                                                          ...item,
-                                                          target_date: event.target.value,
-                                                        }),
-                                                      ),
-                                                    )
-                                                  }
-                                                />
-                                              ) : (
-                                                <input
-                                                  aria-label="Target penyelesaian berupa teks manual"
-                                                  className="minutes-input"
-                                                  disabled={fieldsDisabled}
-                                                  maxLength={500}
-                                                  placeholder="Contoh: minggu kedua Desember"
-                                                  type="text"
-                                                  value={decision.target_text}
-                                                  onChange={(event) =>
-                                                    onUpdateDiscussion(discussionIndex, (current) =>
-                                                      updateDecision(
-                                                        current,
-                                                        decisionIndex,
-                                                        (item) => ({
-                                                          ...item,
-                                                          target_text: event.target.value,
-                                                        }),
-                                                      ),
-                                                    )
-                                                  }
-                                                />
-                                              )}
-                                            </label>
-                                          </div>
+                                              />
+                                            ) : (
+                                              <input
+                                                aria-label="Target penyelesaian berupa teks manual"
+                                                className="minutes-input"
+                                                disabled={fieldsDisabled}
+                                                maxLength={500}
+                                                placeholder="Contoh: minggu kedua Desember"
+                                                type="text"
+                                                value={decision.target_text}
+                                                onChange={(event) =>
+                                                  onUpdateDiscussion(discussionIndex, (current) =>
+                                                    updateDecision(
+                                                      current,
+                                                      decisionIndex,
+                                                      (item) => ({
+                                                        ...item,
+                                                        target_text: event.target.value,
+                                                      }),
+                                                    ),
+                                                  )
+                                                }
+                                              />
+                                            )}
+                                          </label>
                                         </div>
-                                      )}
-                                    </section>
-                                  );
-                                })}
-                              </div>
-                            )}
-                            <button
-                              className="button button--secondary minutes-row-action"
-                              disabled={actionsDisabled}
-                              onClick={() =>
-                                onUpdateDiscussion(discussionIndex, (current) => ({
-                                  ...current,
-                                  decisions: [
-                                    ...current.decisions,
-                                    {
-                                      decision_text: '',
-                                      pic_suggestion: '',
-                                      supporting_pic_suggestion: '',
-                                      output_expected: '',
-                                      target_kind: 'DATE',
-                                      target_date: '',
-                                      target_text: '',
-                                      is_action_item: false,
-                                    },
-                                  ],
-                                }))
-                              }
-                              type="button"
-                            >
-                              Tambah putusan
-                            </button>
-                          </section>
+                                      </div>
+                                    )}
+                                  </section>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <button
+                            className="button button--secondary minutes-row-action"
+                            disabled={actionsDisabled}
+                            onClick={() =>
+                              onUpdateDiscussion(discussionIndex, (current) => ({
+                                ...current,
+                                decisions: [
+                                  ...current.decisions,
+                                  {
+                                    decision_text: '',
+                                    pic_suggestion: '',
+                                    supporting_pic_suggestion: '',
+                                    output_expected: '',
+                                    target_kind: 'DATE',
+                                    target_date: '',
+                                    target_text: '',
+                                    is_action_item: false,
+                                  },
+                                ],
+                              }))
+                            }
+                            type="button"
+                          >
+                            Tambah putusan
+                          </button>
                         </section>
-                      );
-                    })}
-                  </div>
-                  <button
-                    className="button button--secondary minutes-row-action"
-                    disabled={actionsDisabled}
-                    onClick={() => onAddDiscussion(agenda.id)}
-                    type="button"
-                  >
-                    Tambah pokok bahasan agenda {agenda.agenda_number}
-                  </button>
-                </>
-              )}
-            </section>
-          );
-        })
-      )}
+                      </section>
+                    );
+                  })}
+                </div>
+                <button
+                  className="button button--secondary minutes-row-action"
+                  disabled={actionsDisabled}
+                  onClick={() => onAddDiscussion(agenda.id)}
+                  type="button"
+                >
+                  {agenda.agenda_number === null
+                    ? 'Tambah pokok bahasan tanpa agenda'
+                    : `Tambah pokok bahasan agenda ${agenda.agenda_number}`}
+                </button>
+              </>
+            )}
+          </section>
+        );
+      })}
     </section>
   );
 }
@@ -826,7 +822,7 @@ function MinutesEditor({
     }
   }
 
-  function addDiscussion(agendaId: string): void {
+  function addDiscussion(agendaId: string | null): void {
     const next = [
       ...structuredDiscussions,
       { agenda_id: agendaId, subject: '', content: '', decisions: [] },
@@ -966,6 +962,13 @@ function MinutesEditor({
 
               {selectedMeeting.status !== 'ARCHIVED' && (
                 <div className="minutes-structured-editor">
+                  {latestRevision?.format_version === 1 && (
+                    <p className="minutes-notice" role="status">
+                      Notulensi v1 perlu ditinjau secara manual. Buka catatan terdahulu, susun hasil
+                      peninjauan pada editor ini, lalu simpan sebagai revisi v2 baru. Catatan v1
+                      tetap tersimpan dan tidak diubah.
+                    </p>
+                  )}
                   {latestLegacyRevision?.content && (
                     <details className="minutes-legacy-source">
                       <summary>Buka catatan notulensi terdahulu</summary>
@@ -1106,11 +1109,18 @@ function MinutesEditor({
                     <tbody>
                       {structuredTableRows.map((row, rowIndex) => {
                         const decisions = row.discussion?.decisions ?? [];
+                        const agendaTitle = row.agenda?.title ?? 'Pembahasan tanpa agenda';
                         return (
-                          <tr key={row.agenda.id + '-' + (row.discussionIndex ?? 'empty')}>
+                          <tr
+                            key={
+                              (row.agenda?.id ?? 'no-agenda') +
+                              '-' +
+                              (row.discussionIndex ?? 'empty')
+                            }
+                          >
                             <td className="minutes-print-number">{rowIndex + 1}</td>
                             <td>
-                              <strong>{row.agenda.title}</strong>
+                              <strong>{agendaTitle}</strong>
                               {row.discussion ? (
                                 <>
                                   {row.discussion.subject && <h3>{row.discussion.subject}</h3>}

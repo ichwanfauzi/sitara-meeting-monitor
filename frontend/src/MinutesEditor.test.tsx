@@ -286,6 +286,36 @@ describe('MinutesEditor', () => {
     expect(screen.getByRole('button', { name: 'Cetak hasil notulensi' })).toBeDisabled();
   });
 
+  it('lets the editor add and show a discussion without an agenda', async () => {
+    const userActions = userEvent.setup();
+    const noAgendaMeeting = { ...meeting, agendas: [] };
+    const noAgendaRevision: MinutesRevision = {
+      ...structuredRevision,
+      discussions: structuredRevision.discussions.map((discussion) => ({
+        ...discussion,
+        agenda_id: null,
+      })),
+    };
+    setupEditor({
+      meetings: [noAgendaMeeting],
+      revisions: [noAgendaRevision],
+    });
+
+    expect(await screen.findByRole('heading', { name: 'Pembahasan tanpa agenda' })).toBeVisible();
+    expect(screen.getByRole('textbox', { name: 'Judul pembahasan 1 tanpa agenda' })).toHaveValue(
+      'Evaluasi triwulan',
+    );
+    expect(
+      within(screen.getByRole('table', { name: 'Pratinjau hasil rapat' })).getByText(
+        'Pembahasan awal berdasarkan data sintetis.',
+      ),
+    ).toBeVisible();
+    await userActions.click(
+      screen.getByRole('button', { name: 'Tambah pokok bahasan tanpa agenda' }),
+    );
+    expect(screen.getByRole('textbox', { name: 'Isi pembahasan 2 tanpa agenda' })).toBeVisible();
+  });
+
   it('saves the optional supporting PIC suggestion with the structured minutes', async () => {
     const userActions = userEvent.setup();
     const fetchMock = setupEditor({ revisions: [structuredRevision] });
@@ -430,18 +460,51 @@ describe('MinutesEditor', () => {
     );
   });
 
-  it('uses the guided editor for legacy revisions and keeps their text as a readable source', async () => {
+  it('creates a new structured revision from a readable legacy source', async () => {
     const userActions = userEvent.setup();
-    setupEditor({ revisions: [firstRevision] });
+    const fetchMock = setupEditor({ revisions: [firstRevision] });
+    const savedRevision = {
+      ...structuredRevision,
+      id: latestRevisionId,
+      revision_number: 2,
+    };
+    fetchMock.mockResolvedValueOnce(jsonResponse(savedRevision, 201));
 
     const entryForm = await screen.findByRole('region', { name: 'Form pengisian hasil rapat' });
     expect(screen.queryByLabelText('Isi notulensi')).not.toBeInTheDocument();
+    expect(screen.getByText(/Notulensi v1 perlu ditinjau/)).toBeVisible();
     expect(
       within(entryForm).getByText('Belum ada pokok bahasan untuk agenda ini.'),
     ).toBeInTheDocument();
     await userActions.click(screen.getByText('Buka catatan notulensi terdahulu'));
     expect(screen.getByText('Catatan awal sintetis')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Simpan notulensi' })).toBeDisabled();
+    await userActions.click(screen.getByRole('button', { name: 'Isi pokok bahasan' }));
+    await userActions.type(
+      screen.getByLabelText('Judul pembahasan 1 agenda 1'),
+      'Evaluasi triwulan',
+    );
+    await userActions.type(
+      screen.getByLabelText('Isi pembahasan 1 agenda 1'),
+      'Pembahasan hasil peninjauan manusia.',
+    );
+    await userActions.click(screen.getByRole('button', { name: 'Simpan notulensi' }));
+
+    expect(await screen.findByText('Notulensi tersimpan.')).toBeInTheDocument();
+    expect(screen.getByText('Catatan awal sintetis')).toBeInTheDocument();
+    const writeCall = fetchMock.mock.calls.find(([, options]) => options?.method === 'POST');
+    expect(JSON.parse(writeCall?.[1]?.body as string)).toEqual({
+      format_version: 2,
+      content: null,
+      base_revision_id: firstRevisionId,
+      discussions: [
+        {
+          agenda_id: meeting.agendas[0].id,
+          subject: 'Evaluasi triwulan',
+          content: 'Pembahasan hasil peninjauan manusia.',
+          decisions: [],
+        },
+      ],
+    });
   });
 
   it('creates one complete structured snapshot from the agenda editor', async () => {

@@ -14,6 +14,7 @@ import ActionItemManagement from './ActionItemManagement';
 const secretaryId = '20000000-0000-4000-8000-000000000001';
 const picId = '20000000-0000-4000-8000-000000000002';
 const otherPicId = '20000000-0000-4000-8000-000000000003';
+const thirdPicId = '20000000-0000-4000-8000-000000000005';
 const meetingId = '30000000-0000-4000-8000-000000000001';
 const revisionId = '40000000-0000-4000-8000-000000000001';
 const decisionId = '70000000-0000-4000-8000-000000000001';
@@ -35,7 +36,7 @@ const pic: AuthenticatedUser = {
   id: picId,
   email: 'pic@example.test',
   full_name: 'PIC Uji',
-  roles: ['PIC'],
+  roles: ['WAREK'],
 };
 
 const meeting: MeetingSummary = {
@@ -187,6 +188,12 @@ function actionFetch({
           job_title: 'Koordinator Uji',
           active_units: [unitSummary, otherUnitSummary],
         },
+        {
+          id: thirdPicId,
+          full_name: 'PIC Uji C',
+          job_title: 'Analis Kebijakan',
+          active_units: [],
+        },
       ];
       return jsonResponse({
         query,
@@ -201,6 +208,7 @@ function actionFetch({
       return jsonResponse([
         { id: picId, full_name: 'PIC Uji A', job_title: 'Analis Uji', roles: ['PIC'] },
         { id: otherPicId, full_name: 'PIC Uji B', job_title: 'Koordinator Uji', roles: ['PIC'] },
+        { id: thirdPicId, full_name: 'PIC Uji C', job_title: 'Analis Kebijakan', roles: ['PIC'] },
       ]);
     }
     if (url.endsWith('/dispositions?limit=100&offset=0')) return jsonResponse([]);
@@ -488,7 +496,7 @@ describe('ActionItemManagement', () => {
     await user.selectOptions(screen.getByLabelText('Prioritas'), 'Segera');
     expect(screen.queryByLabelText('Unit penanggung jawab')).not.toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText('PIC utama'), picId);
-    await user.selectOptions(screen.getByLabelText('Unit asal PIC utama'), unitId);
+    await user.selectOptions(screen.getByLabelText('Unit asal PIC utama (opsional)'), unitId);
     await user.click(screen.getByRole('button', { name: 'Simpan Action Item' }));
 
     expect(await screen.findByRole('button', { name: /Laporan baru sintetis/ })).toBeVisible();
@@ -511,6 +519,100 @@ describe('ActionItemManagement', () => {
     });
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/v1/action-items',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('creates and displays several supporting PICs without requiring origin units', async () => {
+    const user = userEvent.setup();
+    document.cookie = 'sitara_csrf=csrf-test-token; Path=/';
+    const createdTask: ActionItemDetail = {
+      ...detail,
+      id: taskId,
+      title: 'Tugas dengan beberapa PIC',
+      version: 1,
+    };
+    let version = 1;
+    const supportingAssignments: ActionItemDetail['active_assignments'] = [];
+    const assignmentPayloads: Record<string, unknown>[] = [];
+    const fetchMock = actionFetch({
+      items: [],
+      itemDetail: createdTask,
+      onRequest: (url, init) => {
+        if (url === '/api/v1/meetings?limit=100&offset=0') return jsonResponse([meeting]);
+        if (url === `/api/v1/meetings/${meetingId}/minutes-revisions`) {
+          return jsonResponse([decisionRevision]);
+        }
+        if (url === '/api/v1/action-items' && init?.method === 'POST') {
+          expect(JSON.parse(String(init.body))).toMatchObject({
+            main_pic_user_id: picId,
+            main_pic_origin_unit_id: null,
+          });
+          return jsonResponse(createdTask, 201);
+        }
+        if (url === `/api/v1/action-items/${taskId}/assignments` && init?.method === 'POST') {
+          const payload = JSON.parse(String(init.body)) as Record<string, unknown>;
+          expect(payload.expected_version).toBe(version);
+          assignmentPayloads.push(payload);
+          version += 1;
+          const personId = String(payload.assignee_user_id);
+          supportingAssignments.push({
+            ...assignment,
+            id: `90000000-0000-4000-8000-00000000000${version}`,
+            assignee_user_id: personId,
+            assignee_name: personId === otherPicId ? 'PIC Uji B' : 'PIC Uji C',
+            assignment_role: 'SUPPORTING',
+          });
+          return jsonResponse(supportingAssignments.at(-1), 201);
+        }
+        if (url === `/api/v1/action-items/${taskId}` && !init?.method) {
+          return jsonResponse({
+            ...createdTask,
+            version,
+            active_assignments: [createdTask.active_assignments[0], ...supportingAssignments],
+          });
+        }
+        return undefined;
+      },
+    });
+    render(<ActionItemManagement authenticatedUser={secretary} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Buat Action Item' }));
+    await user.selectOptions(
+      await screen.findByLabelText('Pilih keputusan dari notulensi'),
+      decisionId,
+    );
+    await user.type(screen.getByLabelText('Judul tugas'), 'Tugas dengan beberapa PIC');
+    await user.type(screen.getByLabelText('Deskripsi tugas'), 'Deskripsi sintetis');
+    await user.selectOptions(screen.getByLabelText('Prioritas'), 'Segera');
+    await user.selectOptions(screen.getByLabelText('PIC utama'), picId);
+    await user.selectOptions(screen.getByLabelText('PIC pendukung 1'), otherPicId);
+    await user.click(screen.getByRole('button', { name: 'Tambah PIC' }));
+    await user.selectOptions(screen.getByLabelText('PIC pendukung 2'), thirdPicId);
+    await user.click(screen.getByRole('button', { name: 'Simpan Action Item' }));
+
+    expect(await screen.findByRole('button', { name: /Tugas dengan beberapa PIC/ })).toBeVisible();
+    expect(assignmentPayloads).toEqual([
+      expect.objectContaining({
+        assignee_user_id: otherPicId,
+        pic_origin_unit_id: null,
+        assignment_role: 'SUPPORTING',
+        expected_version: 1,
+      }),
+      expect.objectContaining({
+        assignee_user_id: thirdPicId,
+        pic_origin_unit_id: null,
+        assignment_role: 'SUPPORTING',
+        expected_version: 2,
+      }),
+    ]);
+
+    await openTask('Tugas dengan beberapa PIC');
+    const activePicList = screen.getByRole('heading', { name: 'PIC aktif' }).parentElement;
+    expect(activePicList).toHaveTextContent('Koordinator Uji');
+    expect(activePicList).toHaveTextContent('Analis Kebijakan');
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/v1/action-items/${taskId}/assignments`,
       expect.objectContaining({ method: 'POST' }),
     );
   });
@@ -550,7 +652,7 @@ describe('ActionItemManagement', () => {
       within(screen.getByLabelText('PIC utama')).getByRole('option', { name: 'Analis Uji' }),
     ).toBeInTheDocument();
     await user.selectOptions(await screen.findByLabelText('PIC utama'), picId);
-    await user.selectOptions(screen.getByLabelText('Unit asal PIC utama'), unitId);
+    await user.selectOptions(screen.getByLabelText('Unit asal PIC utama (opsional)'), unitId);
     await user.click(screen.getByRole('button', { name: 'Simpan Action Item' }));
 
     expect(await screen.findByRole('button', { name: /Tugas PIC bernama/ })).toBeVisible();
@@ -580,7 +682,7 @@ describe('ActionItemManagement', () => {
       decisionId,
     );
     const mainPicker = screen.getByLabelText('PIC utama');
-    const supportingPicker = screen.getByLabelText('PIC pendukung (opsional)');
+    const supportingPicker = screen.getByLabelText('PIC pendukung 1');
     await user.selectOptions(mainPicker, picId);
     expect(within(supportingPicker).queryByRole('option', { name: 'Analis Uji' })).toBeNull();
     await user.selectOptions(supportingPicker, otherPicId);
@@ -625,7 +727,7 @@ describe('ActionItemManagement', () => {
     await user.type(screen.getByLabelText('Deskripsi tugas'), 'Deskripsi sintetis');
     await user.selectOptions(screen.getByLabelText('Prioritas'), 'Segera');
     await user.selectOptions(screen.getByLabelText('PIC utama'), picId);
-    await user.selectOptions(screen.getByLabelText('Unit asal PIC utama'), unitId);
+    await user.selectOptions(screen.getByLabelText('Unit asal PIC utama (opsional)'), unitId);
     await user.click(screen.getByRole('button', { name: 'Simpan Action Item' }));
 
     expect(await screen.findByRole('button', { name: /Tugas dari keputusan/ })).toBeVisible();
@@ -711,6 +813,33 @@ describe('ActionItemManagement', () => {
       expect.anything(),
     );
     expect(screen.queryByRole('button', { name: 'Ubah status resmi' })).not.toBeInTheDocument();
+  });
+
+  it('lets an assigned Rektor report and denies an unassigned Warek progress controls', async () => {
+    const rector: AuthenticatedUser = {
+      ...secretary,
+      id: picId,
+      full_name: 'Rektor Uji',
+      roles: ['REKTOR'],
+    };
+    const warek: AuthenticatedUser = {
+      ...secretary,
+      id: otherPicId,
+      full_name: 'Warek Uji',
+      roles: ['WAREK'],
+    };
+
+    actionFetch();
+    const { unmount } = render(<ActionItemManagement authenticatedUser={rector} />);
+    await openTask();
+    expect(await screen.findByRole('heading', { name: 'Kirim pembaruan progres' })).toBeVisible();
+    unmount();
+
+    actionFetch();
+    render(<ActionItemManagement authenticatedUser={warek} />);
+    await openTask();
+    expect(screen.queryByRole('heading', { name: 'Kirim pembaruan progres' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Ajukan penyelesaian' })).toBeNull();
   });
 
   it('lets an assigned PIC upload progress evidence through the protected API', async () => {
@@ -869,6 +998,80 @@ describe('ActionItemManagement', () => {
       `/api/v1/action-items/${taskId}/progress-updates`,
       expect.objectContaining({ method: 'POST' }),
     );
+  });
+
+  it.each([
+    {
+      state: 'verified',
+      official_status: 'SELESAI' as const,
+      completed_at: '2026-11-07T10:00:00Z',
+      deleted_at: null,
+    },
+    {
+      state: 'soft-deleted',
+      official_status: 'BERPROSES' as const,
+      completed_at: null,
+      deleted_at: '2026-11-07T10:00:00Z',
+    },
+  ])('keeps $state Action Items read-only while retaining their history', async (state) => {
+    const supportingAssignment = {
+      ...assignment,
+      id: '90000000-0000-4000-8000-000000000002',
+      assignee_user_id: otherPicId,
+      assignee_name: 'PIC Uji B',
+      assignment_role: 'SUPPORTING' as const,
+    };
+    const readonlyTask: ActionItemSummary = {
+      ...task,
+      official_status: state.official_status,
+      completed_at: state.completed_at,
+      deleted_at: state.deleted_at,
+    };
+    const readonlyDetail: ActionItemDetail = {
+      ...detail,
+      ...readonlyTask,
+      active_assignments: [assignment, supportingAssignment],
+      assignment_history: [assignment, supportingAssignment],
+    };
+    const managerFetch = actionFetch({
+      items: [task],
+      itemDetail: readonlyDetail,
+    });
+    const { unmount } = render(<ActionItemManagement authenticatedUser={secretary} />);
+
+    await openTask(readonlyTask.title);
+    expect(screen.getByText('Pengumpulan data dimulai.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Edit tindak lanjut' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Akhiri penugasan' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Simpan penugasan' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Hapus dari daftar aktif' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Ubah status resmi' })).not.toBeInTheDocument();
+    unmount();
+
+    const picFetch = actionFetch({
+      items: [task],
+      itemDetail: readonlyDetail,
+    });
+    render(<ActionItemManagement authenticatedUser={pic} />);
+    await openTask(readonlyTask.title);
+
+    expect(screen.getByText('Pengumpulan data dimulai.')).toBeVisible();
+    expect(
+      screen.queryByRole('heading', { name: 'Kirim pembaruan progres' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Ajukan penyelesaian' })).not.toBeInTheDocument();
+    expect(
+      managerFetch.mock.calls.some(([, init]) =>
+        ['POST', 'PATCH', 'DELETE'].includes(init?.method ?? ''),
+      ),
+    ).toBe(false);
+    expect(
+      picFetch.mock.calls.some(([, init]) =>
+        ['POST', 'PATCH', 'DELETE'].includes(init?.method ?? ''),
+      ),
+    ).toBe(false);
   });
 
   it('rejects oversized evidence files in the UI before making an upload request', async () => {
@@ -1067,7 +1270,7 @@ describe('ActionItemManagement', () => {
     await screen.findByRole('heading', { name: 'Siapkan laporan sintetis' });
     await user.click(screen.getByRole('button', { name: 'Edit tindak lanjut' }));
     await user.selectOptions(screen.getByLabelText('Pilih jabatan PIC'), otherPicId);
-    await user.selectOptions(screen.getByLabelText('Unit asal PIC'), unitId);
+    await user.selectOptions(screen.getByLabelText('Unit asal PIC (opsional)'), unitId);
     await user.selectOptions(screen.getByLabelText('Peran penugasan'), 'MAIN');
     await user.click(screen.getByRole('button', { name: 'Simpan penugasan' }));
 

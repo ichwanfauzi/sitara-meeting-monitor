@@ -48,9 +48,7 @@ export default function PasswordChangePage({
         <div className="login-heading">
           <p className="eyebrow">KEAMANAN AKUN</p>
           <h1 id="password-change-title">Ganti kata sandi sementara</h1>
-          <p>
-            {fullName}, ganti kata sandi sebelum dapat menggunakan aplikasi SITARA.
-          </p>
+          <p>{fullName}, ganti kata sandi sebelum dapat menggunakan aplikasi SITARA.</p>
         </div>
         {error && (
           <div className="login-error" role="alert">

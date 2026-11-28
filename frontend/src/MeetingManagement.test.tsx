@@ -776,15 +776,25 @@ describe('Meeting management', () => {
 
   it('reviews the active minutes revision and finalizes only after a valid review', async () => {
     const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     document.cookie = 'sitara_csrf=csrf-test-token; Path=/';
     let liveMeeting: MeetingRecord = { ...meeting, status: 'LIVE' };
     const revision = {
       id: '32000000-0000-4000-8000-000000000001',
       meeting_id: meeting.id,
       revision_number: 1,
-      format_version: 1 as const,
-      content: 'Notulensi sintetis',
-      discussions: [],
+      format_version: 2 as const,
+      content: null,
+      discussions: [
+        {
+          id: '34000000-0000-4000-8000-000000000001',
+          agenda_id: meeting.agendas[0].id,
+          discussion_number: 1,
+          subject: 'Pembahasan sintetis',
+          content: 'Notulensi sintetis',
+          decisions: [],
+        },
+      ],
       created_by_id: secretary.id,
       created_at: '2026-11-20T10:00:00Z',
     };
@@ -846,6 +856,9 @@ describe('Meeting management', () => {
     await user.click(screen.getByRole('button', { name: 'Selesaikan rapat' }));
 
     expect(await screen.findAllByText('Selesai')).not.toHaveLength(0);
+    expect(confirm).toHaveBeenCalledWith(
+      'Finalkan rapat? Notulensi dan Decision Brief aktif akan dikunci untuk pengeditan.',
+    );
     expect(fetchMock).toHaveBeenCalledWith(
       `/api/v1/meetings/${meeting.id}/minutes-reviews`,
       expect.objectContaining({
@@ -863,6 +876,201 @@ describe('Meeting management', () => {
         method: 'POST',
         body: JSON.stringify({ to_status: 'FINAL' }),
       }),
+    );
+  });
+
+  it('does not offer finalization until the active Decision Brief is approved', async () => {
+    const liveMeeting: MeetingRecord = { ...meeting, status: 'LIVE' };
+    const revision = {
+      id: '32000000-0000-4000-8000-000000000021',
+      meeting_id: meeting.id,
+      revision_number: 1,
+      format_version: 2 as const,
+      content: null,
+      discussions: [
+        {
+          id: '34000000-0000-4000-8000-000000000021',
+          agenda_id: meeting.agendas[0].id,
+          discussion_number: 1,
+          subject: 'Keputusan sintetis',
+          content: 'Pembahasan sintetis',
+          decisions: [
+            {
+              id: '35000000-0000-4000-8000-000000000021',
+              discussion_id: '34000000-0000-4000-8000-000000000021',
+              decision_number: 1,
+              decision_text: 'Tindak lanjut sintetis',
+              pic_suggestion: null,
+              supporting_pic_suggestion: null,
+              output_expected: null,
+              target_date: null,
+              target_text: null,
+              is_action_item: true,
+            },
+          ],
+        },
+      ],
+      created_by_id: secretary.id,
+      created_at: '2026-11-20T10:00:00Z',
+    };
+    const validReview = {
+      id: '33000000-0000-4000-8000-000000000021',
+      meeting_id: meeting.id,
+      minutes_revision_id: revision.id,
+      reviewer_user_id: secretary.id,
+      review_number: 1,
+      result: 'VALID' as const,
+      review_note: null,
+      reviewed_at: '2026-11-20T11:00:00Z',
+    };
+    stubFetch((url) => {
+      if (url === '/api/v1/meetings?limit=20&offset=0') return jsonResponse([liveMeeting]);
+      if (url === `/api/v1/meetings/${meeting.id}`) return jsonResponse(liveMeeting);
+      if (url === `/api/v1/meetings/${meeting.id}/minutes-revisions`) {
+        return jsonResponse([revision]);
+      }
+      if (url === `/api/v1/meetings/${meeting.id}/minutes-reviews`) {
+        return jsonResponse([validReview]);
+      }
+      if (url === `/api/v1/meetings/${meeting.id}/decision-briefs`) {
+        return jsonResponse([
+          {
+            id: '36000000-0000-4000-8000-000000000021',
+            source_minutes_revision_id: '32000000-0000-4000-8000-000000000099',
+            version_number: 1,
+            approval_state: 'APPROVED',
+          },
+        ]);
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    render(<MeetingManagement authenticatedUser={secretary} />);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Lihat detail Rapat Evaluasi Sintetis' }));
+    expect(screen.queryByRole('button', { name: 'Selesaikan rapat' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Decision Brief aktif harus disetujui/)).toBeVisible();
+  });
+
+  it('offers finalization after the active Decision Brief is approved', async () => {
+    const liveMeeting: MeetingRecord = { ...meeting, status: 'LIVE' };
+    const revision = {
+      id: '32000000-0000-4000-8000-000000000022',
+      meeting_id: meeting.id,
+      revision_number: 1,
+      format_version: 2 as const,
+      content: null,
+      discussions: [
+        {
+          id: '34000000-0000-4000-8000-000000000022',
+          agenda_id: meeting.agendas[0].id,
+          discussion_number: 1,
+          subject: 'Keputusan sintetis',
+          content: 'Pembahasan sintetis',
+          decisions: [
+            {
+              id: '35000000-0000-4000-8000-000000000022',
+              discussion_id: '34000000-0000-4000-8000-000000000022',
+              decision_number: 1,
+              decision_text: 'Tindak lanjut sintetis',
+              pic_suggestion: null,
+              supporting_pic_suggestion: null,
+              output_expected: null,
+              target_date: null,
+              target_text: null,
+              is_action_item: true,
+            },
+          ],
+        },
+      ],
+      created_by_id: secretary.id,
+      created_at: '2026-11-20T10:00:00Z',
+    };
+    const validReview = {
+      id: '33000000-0000-4000-8000-000000000022',
+      meeting_id: meeting.id,
+      minutes_revision_id: revision.id,
+      reviewer_user_id: secretary.id,
+      review_number: 1,
+      result: 'VALID' as const,
+      review_note: null,
+      reviewed_at: '2026-11-20T11:00:00Z',
+    };
+    stubFetch((url) => {
+      if (url === '/api/v1/meetings?limit=20&offset=0') return jsonResponse([liveMeeting]);
+      if (url === `/api/v1/meetings/${meeting.id}`) return jsonResponse(liveMeeting);
+      if (url === `/api/v1/meetings/${meeting.id}/minutes-revisions`) {
+        return jsonResponse([revision]);
+      }
+      if (url === `/api/v1/meetings/${meeting.id}/minutes-reviews`) {
+        return jsonResponse([validReview]);
+      }
+      if (url === `/api/v1/meetings/${meeting.id}/decision-briefs`) {
+        return jsonResponse([
+          {
+            id: '36000000-0000-4000-8000-000000000022',
+            source_minutes_revision_id: revision.id,
+            version_number: 1,
+            approval_state: 'APPROVED',
+          },
+        ]);
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    render(<MeetingManagement authenticatedUser={secretary} />);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Lihat detail Rapat Evaluasi Sintetis' }));
+    expect(await screen.findByRole('button', { name: 'Selesaikan rapat' })).toBeVisible();
+    expect(screen.queryByText(/Decision Brief aktif harus disetujui/)).not.toBeInTheDocument();
+  });
+
+  it('blocks finalization for an active legacy revision and links to the minutes editor', async () => {
+    const liveMeeting: MeetingRecord = { ...meeting, status: 'LIVE' };
+    const revision = {
+      id: '32000000-0000-4000-8000-000000000023',
+      meeting_id: meeting.id,
+      revision_number: 1,
+      format_version: 1 as const,
+      content: 'Diputuskan agar unit terkait menyiapkan laporan.',
+      discussions: [],
+      created_by_id: secretary.id,
+      created_at: '2026-11-20T10:00:00Z',
+    };
+    const validReview = {
+      id: '33000000-0000-4000-8000-000000000023',
+      meeting_id: meeting.id,
+      minutes_revision_id: revision.id,
+      reviewer_user_id: secretary.id,
+      review_number: 1,
+      result: 'VALID' as const,
+      review_note: null,
+      reviewed_at: '2026-11-20T11:00:00Z',
+    };
+    stubFetch((url) => {
+      if (url === '/api/v1/meetings?limit=20&offset=0') return jsonResponse([liveMeeting]);
+      if (url === `/api/v1/meetings/${meeting.id}`) return jsonResponse(liveMeeting);
+      if (url === `/api/v1/meetings/${meeting.id}/minutes-revisions`) {
+        return jsonResponse([revision]);
+      }
+      if (url === `/api/v1/meetings/${meeting.id}/minutes-reviews`) {
+        return jsonResponse([validReview]);
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    render(<MeetingManagement authenticatedUser={secretary} />);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Lihat detail Rapat Evaluasi Sintetis' }));
+
+    expect(screen.getByText(/Notulensi format v1 belum bisa difinalisasi/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Selesaikan rapat' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Buka notulensi' })).toHaveAttribute(
+      'href',
+      `#notulensi/${meeting.id}`,
     );
   });
 
@@ -917,9 +1125,18 @@ describe('Meeting management', () => {
       id: '32000000-0000-4000-8000-000000000004',
       meeting_id: meeting.id,
       revision_number: 1,
-      format_version: 1 as const,
-      content: 'Revisi pertama',
-      discussions: [],
+      format_version: 2 as const,
+      content: null,
+      discussions: [
+        {
+          id: '34000000-0000-4000-8000-000000000004',
+          agenda_id: meeting.agendas[0].id,
+          discussion_number: 1,
+          subject: 'Pembahasan sintetis',
+          content: 'Revisi pertama',
+          decisions: [],
+        },
+      ],
       created_by_id: secretary.id,
       created_at: '2026-11-20T10:00:00Z',
     };
@@ -940,7 +1157,10 @@ describe('Meeting management', () => {
               ...firstRevision,
               id: '32000000-0000-4000-8000-000000000005',
               revision_number: 2,
-              content: 'Revisi kedua',
+              discussions: firstRevision.discussions.map((discussion) => ({
+                ...discussion,
+                content: 'Revisi kedua',
+              })),
             };
             return jsonResponse(
               { detail: 'Minutes review must reference the active revision' },
@@ -1055,6 +1275,7 @@ describe('Meeting management', () => {
 
   it('archives only a final meeting through the supported transition endpoint', async () => {
     const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     document.cookie = 'sitara_csrf=csrf-test-token; Path=/';
     let currentMeeting: MeetingRecord = { ...meeting, status: 'FINAL' };
     const fetchMock = stubFetch((url, init) => {
@@ -1078,6 +1299,9 @@ describe('Meeting management', () => {
     await user.click(await screen.findByRole('button', { name: 'Arsipkan' }));
 
     expect(await screen.findAllByText('Diarsipkan')).not.toHaveLength(0);
+    expect(confirm).toHaveBeenCalledWith(
+      'Arsipkan rapat? Seluruh data rapat dan tindak lanjut akan dikunci.',
+    );
     expect(fetchMock).toHaveBeenCalledWith(
       `/api/v1/meetings/${meeting.id}/transition`,
       expect.objectContaining({ body: JSON.stringify({ to_status: 'ARCHIVED' }) }),

@@ -37,6 +37,42 @@ jobs:
       - name: Python dependency audit
         run: pip-audit --skip-editable
 
+  break-glass-postgresql:
+    name: Break-glass PostgreSQL migration integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sitara_break_glass_test
+          POSTGRES_DB: sitara_break_glass_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sitara_break_glass_test -d sitara_break_glass_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      APP_ENV: testing
+      DATABASE_URL: postgresql+psycopg://sitara_break_glass_test@127.0.0.1:5432/sitara_break_glass_test
+      SITARA_BREAK_GLASS_MIGRATION_TEST_URL: postgresql+psycopg://sitara_break_glass_test@127.0.0.1:5432/sitara_break_glass_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install backend and development dependencies
+        run: python -m pip install -e '.[dev]'
+      - name: Verify break-glass migration on isolated PostgreSQL
+        run: pytest tests/test_migrations.py -k break_glass_migration_on_disposable_postgresql --no-cov -q
+
   frontend:
     name: Frontend lint, build, tests, dependency audit
     runs-on: ubuntu-latest

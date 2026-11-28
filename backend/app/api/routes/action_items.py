@@ -59,6 +59,7 @@ from app.services.action_items import (
     ActionItemEvidenceLimitExceeded,
     ActionItemEvidenceQuarantined,
     ActionItemEvidenceStorageNotConfigured,
+    ActionItemMeetingArchived,
     ActionItemNotFound,
     ActionItemPermissionDenied,
     ActionItemPersistenceError,
@@ -283,6 +284,11 @@ def _serialize_action_item(
 def _raise_action_item_error(error: Exception) -> NoReturn:
     if isinstance(error, ActionItemNotFound):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action Item not found")
+    if isinstance(error, ActionItemMeetingArchived):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Action Items cannot be changed after the meeting is archived",
+        )
     if isinstance(error, ActionItemPermissionDenied):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Action Item access denied"
@@ -348,7 +354,7 @@ def _raise_action_item_error(error: Exception) -> NoReturn:
     if isinstance(error, ActionItemEditConflict):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Completed Action Items are archived and cannot be edited or deleted",
+            detail="Completed Action Items are read-only",
         )
     if isinstance(error, ActionItemAssignmentConflict):
         raise HTTPException(
@@ -410,6 +416,7 @@ def patch_action_item(
         item = update_action_item(session, identity[1], action_item_id, data)
     except (
         ActionItemNotFound,
+        ActionItemMeetingArchived,
         ActionItemPermissionDenied,
         ActionItemConcurrencyConflict,
         ActionItemEditConflict,
@@ -436,6 +443,7 @@ def remove_action_item(
         )
     except (
         ActionItemNotFound,
+        ActionItemMeetingArchived,
         ActionItemPermissionDenied,
         ActionItemConcurrencyConflict,
         ActionItemEditConflict,
@@ -519,6 +527,7 @@ def post_action_item(
         _raise_action_item_error(error)
     except (
         ActionItemAssigneeInvalid,
+        ActionItemMeetingArchived,
         ActionItemPermissionDenied,
         ActionItemSourceInvalid,
         ActionItemSourceNotActive,
@@ -566,12 +575,14 @@ def post_assignment(
         )
     except (
         ActionItemNotFound,
+        ActionItemMeetingArchived,
         ActionItemPersistenceError,
         ActionItemPermissionDenied,
         ActionItemAssigneeInvalid,
         ActionItemUnitInvalid,
         ActionItemAssignmentConflict,
         ActionItemConcurrencyConflict,
+        ActionItemEditConflict,
     ) as error:
         _raise_action_item_error(error)
     return _serialize_assignment(assignment)
@@ -602,10 +613,12 @@ def post_end_assignment(
         )
     except (
         ActionItemNotFound,
+        ActionItemMeetingArchived,
         ActionItemPersistenceError,
         ActionItemPermissionDenied,
         ActionItemAssignmentConflict,
         ActionItemConcurrencyConflict,
+        ActionItemEditConflict,
     ) as error:
         _raise_action_item_error(error)
     return _serialize_assignment(assignment)
@@ -625,7 +638,12 @@ def post_progress_update(
 ) -> ProgressUpdateResponse:
     try:
         update = create_progress_update(session, identity[1], action_item_id, data)
-    except (ActionItemNotFound, ActionItemProgressDenied) as error:
+    except (
+        ActionItemNotFound,
+        ActionItemMeetingArchived,
+        ActionItemProgressDenied,
+        ActionItemEditConflict,
+    ) as error:
         _raise_action_item_error(error)
     return _serialize_progress_update(update)
 
@@ -660,8 +678,10 @@ def post_progress_evidence_file(
         )
     except (
         ActionItemNotFound,
+        ActionItemMeetingArchived,
         ActionItemEvidenceDenied,
         ActionItemEvidenceLimitExceeded,
+        ActionItemEditConflict,
         ActionItemEvidenceStorageNotConfigured,
         EvidenceFileInvalid,
         EvidenceFileTooLarge,
@@ -690,8 +710,10 @@ def post_progress_evidence_link(
         )
     except (
         ActionItemNotFound,
+        ActionItemMeetingArchived,
         ActionItemEvidenceDenied,
         ActionItemEvidenceLimitExceeded,
+        ActionItemEditConflict,
     ) as error:
         _raise_action_item_error(error)
     return _serialize_evidence(action_item_id, evidence)
@@ -756,8 +778,10 @@ def patch_action_item_status(
         )
     except (
         ActionItemNotFound,
+        ActionItemMeetingArchived,
         ActionItemPermissionDenied,
         ActionItemConcurrencyConflict,
+        ActionItemEditConflict,
         ActionItemStatusTransitionInvalid,
         ActionItemVerificationRequired,
         ActionItemPersistenceError,
@@ -794,6 +818,7 @@ def post_completion_verification(
         )
     except (
         ActionItemNotFound,
+        ActionItemMeetingArchived,
         ActionItemPermissionDenied,
         ActionItemConcurrencyConflict,
         ActionItemVerificationInvalid,

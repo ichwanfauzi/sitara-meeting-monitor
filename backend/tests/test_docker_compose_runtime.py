@@ -413,6 +413,14 @@ def test_http_e2e_runner_scopes_cleanup_to_owned_resources() -> None:
     assert "if ($usedByContainers.Count -gt 0)" in runner
 
 
+def test_http_e2e_preflight_does_not_combine_subprocess_coverage_data() -> None:
+    runner = (
+        _REPOSITORY_ROOT / "backend" / "scripts" / "test-clamav-http-uvicorn-e2e.ps1"
+    ).read_text()
+
+    assert '"no:cacheprovider",\n        "--no-cov"\n    )' in runner
+
+
 def test_both_e2e_runners_share_the_validated_daemon_port() -> None:
     daemon_runner = (
         _REPOSITORY_ROOT / "backend" / "scripts" / "test-clamav-daemon-e2e.ps1"
@@ -429,6 +437,18 @@ def test_both_e2e_runners_share_the_validated_daemon_port() -> None:
     assert "$env:SITARA_CLAMAV_HTTP_E2E_CLAMAV_PORT = $clamavPort" in http_runner
     assert '"CLAMAV_PORT=$clamavPort"' in http_runner
     assert "CLAMAV_PORT: ${SITARA_CLAMAV_HTTP_E2E_CLAMAV_PORT:?required}" in e2e_compose
+
+
+def test_clamav_e2e_guards_match_current_migration_head() -> None:
+    migration_head = "0033_break_glass_recovery"
+    artifacts = (
+        _REPOSITORY_ROOT / "backend" / "tests" / "test_action_items.py",
+        _REPOSITORY_ROOT / "backend" / "scripts" / "test-clamav-daemon-e2e.ps1",
+        _REPOSITORY_ROOT / "backend" / "scripts" / "test-clamav-http-uvicorn-e2e.ps1",
+    )
+
+    for artifact in artifacts:
+        assert migration_head in artifact.read_text()
 
 
 def test_api_and_scanner_share_private_evidence_volume_with_scanner_read_only(

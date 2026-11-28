@@ -38,6 +38,16 @@ type SourceDecision = {
   discussionSubject: string | null;
 };
 
+type SupportingPicDraft = {
+  userId: string;
+  displayName: string;
+  originUnitId: string;
+};
+
+function emptySupportingPicDraft(): SupportingPicDraft {
+  return { userId: '', displayName: '', originUnitId: '' };
+}
+
 const officialStatuses: ActionItemStatus[] = [
   'BELUM_DIMULAI',
   'BERPROSES',
@@ -72,7 +82,6 @@ const statusLabels: Record<ActionItemStatus, string> = {
 function canCreateActionItems(user: AuthenticatedUser): boolean {
   return (
     !user.roles.includes('SUPER_ADMIN') &&
-    !user.roles.includes('PIC') &&
     user.roles.some((role) => ['SEKRETARIAT', 'MANAGER_LEGAL'].includes(role))
   );
 }
@@ -154,6 +163,7 @@ function ActionItemPicPicker({
   onOtherChange,
   otherValue,
   label,
+  otherLabel = 'Nama/jabatan PIC lainnya',
   required = true,
   value,
 }: {
@@ -163,6 +173,7 @@ function ActionItemPicPicker({
   onOtherChange: (value: string) => void;
   otherValue: string;
   label: string;
+  otherLabel?: string;
   required?: boolean;
   value: string;
 }) {
@@ -192,7 +203,7 @@ function ActionItemPicPicker({
       </label>
       {value === '__OTHER__' && (
         <label>
-          Nama/jabatan PIC lainnya
+          {otherLabel}
           <input
             maxLength={200}
             required
@@ -220,7 +231,7 @@ function picPickerOptions(directory: AssignablePicDirectory | null): MeetingPart
       id: person.id,
       full_name: person.full_name,
       job_title: person.job_title,
-      roles: ['PIC'],
+      roles: [],
     })) ?? []
   );
 }
@@ -262,9 +273,9 @@ function ActionItemManagement({
   const [mainPicUserId, setMainPicUserId] = useState('');
   const [mainPicDisplayName, setMainPicDisplayName] = useState('');
   const [mainPicOriginUnitId, setMainPicOriginUnitId] = useState('');
-  const [supportingPicUserId, setSupportingPicUserId] = useState('');
-  const [supportingPicDisplayName, setSupportingPicDisplayName] = useState('');
-  const [supportingPicOriginUnitId, setSupportingPicOriginUnitId] = useState('');
+  const [supportingPicDrafts, setSupportingPicDrafts] = useState<SupportingPicDraft[]>([
+    emptySupportingPicDraft(),
+  ]);
   const [assignmentPicUserId, setAssignmentPicUserId] = useState('');
   const [assignmentPicDisplayName, setAssignmentPicDisplayName] = useState('');
   const [assignmentPicOriginUnitId, setAssignmentPicOriginUnitId] = useState('');
@@ -289,20 +300,15 @@ function ActionItemManagement({
   const canAssign = canManageActionItemAssignments(authenticatedUser);
   const canReviewAndManage = canCreate;
   const restricted = authenticatedUser.roles.includes('SUPER_ADMIN');
-  const rolesAllowProgress =
-    !restricted &&
-    !canReviewAndManage &&
-    (authenticatedUser.roles.includes('PIC') || authenticatedUser.roles.includes('WAREK'));
+  const actionItemReadOnly = Boolean(
+    detail && (detail.official_status === 'SELESAI' || detail.deleted_at !== null),
+  );
+  const canManageAssignments = Boolean(canAssign && detail && !actionItemReadOnly);
   const userAssignment =
     detail?.active_assignments.find(
       (assignment) => assignment.assignee_user_id === authenticatedUser.id,
     ) ?? null;
-  const canSubmitProgress = Boolean(
-    detail &&
-    rolesAllowProgress &&
-    ((authenticatedUser.roles.includes('PIC') && userAssignment) ||
-      authenticatedUser.roles.includes('WAREK')),
-  );
+  const canSubmitProgress = Boolean(detail && userAssignment && !restricted && !actionItemReadOnly);
   const hasCleanFileEvidence = Boolean(
     detail?.progress_updates.some((update) =>
       update.evidence.some(
@@ -328,8 +334,6 @@ function ActionItemManagement({
     creationSources.find((source) => source.decisionId === creationDecisionId) ?? null;
   const mainPicActiveUnits =
     creationPicDirectory?.pics.find((pic) => pic.id === mainPicUserId)?.active_units ?? [];
-  const supportingPicActiveUnits =
-    creationPicDirectory?.pics.find((pic) => pic.id === supportingPicUserId)?.active_units ?? [];
   const assignmentPicActiveUnits =
     assignmentPicDirectory?.pics.find((pic) => pic.id === assignmentPicUserId)?.active_units ?? [];
   const targetIndex = items.findIndex((item) => item.id === targetActionItemId);
@@ -531,9 +535,7 @@ function ActionItemManagement({
     setMainPicUserId('');
     setMainPicDisplayName('');
     setMainPicOriginUnitId('');
-    setSupportingPicUserId('');
-    setSupportingPicDisplayName('');
-    setSupportingPicOriginUnitId('');
+    setSupportingPicDrafts([emptySupportingPicDraft()]);
     setCreateLoading(true);
     try {
       const meetings = await getMeetings();
@@ -556,12 +558,15 @@ function ActionItemManagement({
       setCreateError('Pilih jabatan PIC utama atau isi PIC lainnya.');
       return;
     }
-    if (mainPicUserId !== '__OTHER__' && !mainPicOriginUnitId) {
-      setCreateError('Pilih unit asal PIC utama dari keanggotaan aktifnya.');
-      return;
-    }
-    if (supportingPicUserId && supportingPicUserId !== '__OTHER__' && !supportingPicOriginUnitId) {
-      setCreateError('Pilih unit asal PIC pendukung dari keanggotaan aktifnya.');
+    const supportingPicks = supportingPicDrafts.filter((draft) => draft.userId);
+    const supportingUserIds = supportingPicks
+      .filter((draft) => draft.userId !== '__OTHER__')
+      .map((draft) => draft.userId);
+    if (
+      supportingUserIds.length !== new Set(supportingUserIds).size ||
+      (mainPicUserId !== '__OTHER__' && supportingUserIds.includes(mainPicUserId))
+    ) {
+      setCreateError('Setiap PIC harus berbeda dari PIC utama dan PIC pendukung lainnya.');
       return;
     }
     const formData = new FormData(event.currentTarget);
@@ -582,31 +587,45 @@ function ActionItemManagement({
         main_pic_user_id: mainPicUserId && mainPicUserId !== '__OTHER__' ? mainPicUserId : null,
         main_pic_display_name: mainPicUserId === '__OTHER__' ? mainPicDisplayName.trim() : null,
         main_pic_origin_unit_id:
-          mainPicUserId && mainPicUserId !== '__OTHER__' ? mainPicOriginUnitId : null,
+          mainPicUserId && mainPicUserId !== '__OTHER__' ? mainPicOriginUnitId || null : null,
       });
       let notice = 'Action Item berhasil dibuat dari keputusan rapat.';
       let result = created;
-      if (supportingPicUserId) {
+      let assignedCount = 0;
+      let supportingFailure = false;
+      for (let index = 0; index < supportingPicks.length; index += 1) {
+        const supportingPic = supportingPicks[index];
         try {
           await createActionItemAssignment(created.id, {
-            assignee_user_id: supportingPicUserId !== '__OTHER__' ? supportingPicUserId : null,
+            assignee_user_id: supportingPic.userId !== '__OTHER__' ? supportingPic.userId : null,
             assignee_display_name:
-              supportingPicUserId === '__OTHER__' ? supportingPicDisplayName.trim() : null,
+              supportingPic.userId === '__OTHER__' ? supportingPic.displayName.trim() : null,
             pic_origin_unit_id:
-              supportingPicUserId === '__OTHER__' ? null : supportingPicOriginUnitId,
+              supportingPic.userId === '__OTHER__' ? null : supportingPic.originUnitId || null,
             reason: null,
             assignment_role: 'SUPPORTING',
-            expected_version: created.version,
+            expected_version: result.version,
           });
-          notice = 'Action Item berhasil dibuat beserta PIC pendukung.';
-          try {
-            result = await getActionItem(created.id);
-          } catch {
-            notice = 'Action Item dan PIC pendukung tersimpan. Buka detail untuk memuat ulang.';
-          }
+          assignedCount += 1;
         } catch (supportingError) {
-          notice = `Action Item dibuat, tetapi PIC pendukung belum tersimpan: ${errorText(supportingError)}`;
+          supportingFailure = true;
+          notice = `Action Item dibuat; ${assignedCount} dari ${supportingPicks.length} PIC pendukung berhasil ditambahkan. PIC pendukung ${index + 1} gagal ditambahkan: ${errorText(supportingError)}`;
+          break;
         }
+        try {
+          result = await getActionItem(created.id);
+        } catch (refreshError) {
+          supportingFailure = true;
+          notice = `Action Item dibuat; ${assignedCount} dari ${supportingPicks.length} PIC pendukung tersimpan. Detail terbaru gagal dimuat: ${errorText(refreshError)}`;
+          break;
+        }
+      }
+      if (
+        supportingPicks.length > 0 &&
+        assignedCount === supportingPicks.length &&
+        !supportingFailure
+      ) {
+        notice = `Action Item berhasil dibuat beserta ${assignedCount} PIC pendukung.`;
       }
       setItems((previous) => [result, ...previous.filter((item) => item.id !== result.id)]);
       setSelectedId('');
@@ -616,9 +635,7 @@ function ActionItemManagement({
       setMainPicUserId('');
       setMainPicDisplayName('');
       setMainPicOriginUnitId('');
-      setSupportingPicUserId('');
-      setSupportingPicDisplayName('');
-      setSupportingPicOriginUnitId('');
+      setSupportingPicDrafts([emptySupportingPicDraft()]);
       setCreateNotice(notice);
     } catch (error) {
       setCreateError(errorText(error));
@@ -629,7 +646,7 @@ function ActionItemManagement({
 
   async function submitStatus(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!detail || !canReviewAndManage) return;
+    if (!detail || !canReviewAndManage || actionItemReadOnly) return;
     setStatusSaving(true);
     setActionError(null);
     setActionNotice(null);
@@ -755,7 +772,7 @@ function ActionItemManagement({
     progressUpdateId: string,
   ): Promise<void> {
     event.preventDefault();
-    if (!detail || !canReviewAndManage) return;
+    if (!detail || !canReviewAndManage || actionItemReadOnly) return;
     const formData = new FormData(event.currentTarget);
     const outcome = formData.get('outcome');
     const reviewNote = String(formData.get('review_note')).trim();
@@ -796,13 +813,9 @@ function ActionItemManagement({
 
   async function submitAssignment(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!detail || !canAssign) return;
+    if (!detail || !canManageAssignments) return;
     if (!assignmentPicUserId && !assignmentPicDisplayName.trim()) {
       setActionError('Pilih PIC utama/pendukung atau isi nama PIC lainnya.');
-      return;
-    }
-    if (assignmentPicUserId !== '__OTHER__' && !assignmentPicOriginUnitId) {
-      setActionError('Pilih unit asal PIC dari keanggotaan aktifnya.');
       return;
     }
     const form = event.currentTarget;
@@ -816,7 +829,8 @@ function ActionItemManagement({
           assignmentPicUserId && assignmentPicUserId !== '__OTHER__' ? assignmentPicUserId : null,
         assignee_display_name:
           assignmentPicUserId === '__OTHER__' ? assignmentPicDisplayName.trim() : null,
-        pic_origin_unit_id: assignmentPicUserId === '__OTHER__' ? null : assignmentPicOriginUnitId,
+        pic_origin_unit_id:
+          assignmentPicUserId === '__OTHER__' ? null : assignmentPicOriginUnitId || null,
         reason: String(formData.get('reason') ?? '').trim() || null,
         assignment_role: String(formData.get('assignment_role')) as 'MAIN' | 'SUPPORTING',
         expected_version: detail.version,
@@ -837,7 +851,7 @@ function ActionItemManagement({
 
   async function submitEdit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!detail || !canReviewAndManage || detail.official_status === 'SELESAI') return;
+    if (!detail || !canReviewAndManage || actionItemReadOnly) return;
     const formData = new FormData(event.currentTarget);
     setEditSaving(true);
     setEditError(null);
@@ -863,7 +877,7 @@ function ActionItemManagement({
   }
 
   async function removeActionItem(): Promise<void> {
-    if (!detail || !canReviewAndManage || detail.official_status === 'SELESAI') return;
+    if (!detail || !canReviewAndManage || actionItemReadOnly) return;
     if (
       !window.confirm(
         'Hapus tindak lanjut ini dari daftar aktif? Catatan dan riwayatnya tetap disimpan di Repository.',
@@ -890,7 +904,7 @@ function ActionItemManagement({
   }
 
   async function endSupportingAssignment(assignment: ActionItemAssignment): Promise<void> {
-    if (!detail || !canAssign) return;
+    if (!detail || !canManageAssignments) return;
     const firstConfirmation = window.confirm(
       'Akhiri penugasan PIC pendukung untuk tindak lanjut ini? PIC tersebut tidak lagi menjadi penanggung jawab aktif.',
     );
@@ -1161,7 +1175,7 @@ function ActionItemManagement({
                           >
                             {detailLoading ? 'Memuat...' : 'Perbarui detail'}
                           </button>
-                          {canReviewAndManage && detail.official_status !== 'SELESAI' && (
+                          {canReviewAndManage && !actionItemReadOnly && (
                             <button
                               className="secondary-button"
                               type="button"
@@ -1175,7 +1189,7 @@ function ActionItemManagement({
                           )}
                         </div>
                       </div>
-                      {editOpen && canReviewAndManage && detail.official_status !== 'SELESAI' && (
+                      {editOpen && canReviewAndManage && !actionItemReadOnly && (
                         <section
                           className="action-item-edit-panel"
                           aria-labelledby="edit-action-title"
@@ -1255,7 +1269,7 @@ function ActionItemManagement({
                               </button>
                             </div>
                           </form>
-                          {canAssign && (
+                          {canManageAssignments && (
                             <form
                               className="action-item-inline-form"
                               onSubmit={(event) => void submitAssignment(event)}
@@ -1279,26 +1293,27 @@ function ActionItemManagement({
                                   onOtherChange={setAssignmentPicDisplayName}
                                 />
                               )}
-                              {assignmentPicUserId && assignmentPicUserId !== '__OTHER__' && (
-                                <label>
-                                  Unit asal PIC
-                                  <select
-                                    value={assignmentPicOriginUnitId}
-                                    onChange={(event) =>
-                                      setAssignmentPicOriginUnitId(event.target.value)
-                                    }
-                                    required
-                                    disabled={assignmentPicDirectoryLoading}
-                                  >
-                                    <option value="">Pilih unit asal</option>
-                                    {assignmentPicActiveUnits.map((unit) => (
-                                      <option key={unit.id} value={unit.id}>
-                                        {unit.unit_code} · {unit.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                              )}
+                              {assignmentPicUserId &&
+                                assignmentPicUserId !== '__OTHER__' &&
+                                assignmentPicActiveUnits.length > 0 && (
+                                  <label>
+                                    Unit asal PIC (opsional)
+                                    <select
+                                      value={assignmentPicOriginUnitId}
+                                      onChange={(event) =>
+                                        setAssignmentPicOriginUnitId(event.target.value)
+                                      }
+                                      disabled={assignmentPicDirectoryLoading}
+                                    >
+                                      <option value="">Tidak dipilih</option>
+                                      {assignmentPicActiveUnits.map((unit) => (
+                                        <option key={unit.id} value={unit.id}>
+                                          {unit.unit_code} · {unit.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                )}
                               <label>
                                 Peran penugasan
                                 <select name="assignment_role" defaultValue="SUPPORTING">
@@ -1316,9 +1331,6 @@ function ActionItemManagement({
                                 disabled={
                                   assignmentSaving ||
                                   assignmentPicDirectoryLoading ||
-                                  (assignmentPicUserId !== '__OTHER__' &&
-                                    Boolean(assignmentPicUserId) &&
-                                    !assignmentPicOriginUnitId) ||
                                   (!assignmentPicUserId && !assignmentPicDisplayName.trim())
                                 }
                               >
@@ -1387,7 +1399,7 @@ function ActionItemManagement({
                                       ? 'PIC utama'
                                       : 'PIC pendukung'}
                                   </span>
-                                  {canAssign &&
+                                  {canManageAssignments &&
                                     activeAssignment.assignment_role === 'SUPPORTING' && (
                                       <div className="action-item-end-assignment">
                                         <button
@@ -1596,7 +1608,7 @@ function ActionItemManagement({
                         </form>
                       )}
 
-                      {canReviewAndManage && (
+                      {canReviewAndManage && !actionItemReadOnly && (
                         <section
                           className="action-item-subsection"
                           aria-labelledby="completion-review-title"
@@ -1654,7 +1666,7 @@ function ActionItemManagement({
                         </section>
                       )}
 
-                      {canReviewAndManage && detail.official_status !== 'SELESAI' && (
+                      {canReviewAndManage && !actionItemReadOnly && (
                         <form
                           className="action-item-inline-form"
                           onSubmit={(event) => void submitStatus(event)}
@@ -1776,9 +1788,7 @@ function ActionItemManagement({
                   setMainPicUserId('');
                   setMainPicDisplayName('');
                   setMainPicOriginUnitId('');
-                  setSupportingPicUserId('');
-                  setSupportingPicDisplayName('');
-                  setSupportingPicOriginUnitId('');
+                  setSupportingPicDrafts([emptySupportingPicDraft()]);
                 }}
               />
               <label>
@@ -1790,9 +1800,7 @@ function ActionItemManagement({
                     setMainPicUserId('');
                     setMainPicDisplayName('');
                     setMainPicOriginUnitId('');
-                    setSupportingPicUserId('');
-                    setSupportingPicDisplayName('');
-                    setSupportingPicOriginUnitId('');
+                    setSupportingPicDrafts([emptySupportingPicDraft()]);
                   }}
                   required
                   disabled={creationRevisionsLoading || creationSources.length === 0}
@@ -1861,40 +1869,33 @@ function ActionItemManagement({
               )}
               {creationPicDirectoryLoading ? (
                 <p className="dashboard-state" role="status">
-                  Memuat pilihan unit dan PIC...
+                  Memuat pilihan PIC...
                 </p>
               ) : (
                 <ActionItemPicPicker
                   enabled={Boolean(selectedSource) && !createSaving}
                   options={picPickerOptions(creationPicDirectory).filter(
-                    (person) =>
-                      person.id !== supportingPicUserId || supportingPicUserId === '__OTHER__',
+                    (person) => !supportingPicDrafts.some((draft) => draft.userId === person.id),
                   )}
                   label="PIC utama"
                   value={mainPicUserId}
                   onChange={(value) => {
                     setMainPicUserId(value);
                     setMainPicOriginUnitId('');
-                    if (value && value !== '__OTHER__' && value === supportingPicUserId) {
-                      setSupportingPicUserId('');
-                      setSupportingPicDisplayName('');
-                      setSupportingPicOriginUnitId('');
-                    }
                   }}
                   otherValue={mainPicDisplayName}
                   onOtherChange={setMainPicDisplayName}
                 />
               )}
-              {mainPicUserId && mainPicUserId !== '__OTHER__' && (
+              {mainPicUserId && mainPicUserId !== '__OTHER__' && mainPicActiveUnits.length > 0 && (
                 <label>
-                  Unit asal PIC utama
+                  Unit asal PIC utama (opsional)
                   <select
                     value={mainPicOriginUnitId}
                     onChange={(event) => setMainPicOriginUnitId(event.target.value)}
-                    required
                     disabled={creationPicDirectoryLoading || createSaving}
                   >
-                    <option value="">Pilih unit asal</option>
+                    <option value="">Tidak dipilih</option>
                     {mainPicActiveUnits.map((unit) => (
                       <option key={unit.id} value={unit.id}>
                         {unit.unit_code} · {unit.name}
@@ -1903,41 +1904,97 @@ function ActionItemManagement({
                   </select>
                 </label>
               )}
-              {!creationPicDirectoryLoading && (
-                <ActionItemPicPicker
-                  enabled={Boolean(selectedSource) && !createSaving}
-                  options={picPickerOptions(creationPicDirectory).filter(
-                    (person) => person.id !== mainPicUserId || mainPicUserId === '__OTHER__',
-                  )}
-                  label="PIC pendukung (opsional)"
-                  value={supportingPicUserId}
-                  onChange={(value) => {
-                    setSupportingPicUserId(value);
-                    setSupportingPicOriginUnitId('');
-                  }}
-                  otherValue={supportingPicDisplayName}
-                  onOtherChange={setSupportingPicDisplayName}
-                  required={false}
-                />
-              )}
-              {supportingPicUserId && supportingPicUserId !== '__OTHER__' && (
-                <label>
-                  Unit asal PIC pendukung
-                  <select
-                    value={supportingPicOriginUnitId}
-                    onChange={(event) => setSupportingPicOriginUnitId(event.target.value)}
-                    required
-                    disabled={creationPicDirectoryLoading || createSaving}
-                  >
-                    <option value="">Pilih unit asal</option>
-                    {supportingPicActiveUnits.map((unit) => (
-                      <option key={unit.id} value={unit.id}>
-                        {unit.unit_code} · {unit.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+              {supportingPicDrafts.map((draft, index) => {
+                const label = `PIC pendukung ${index + 1}`;
+                const activeUnits =
+                  creationPicDirectory?.pics.find((pic) => pic.id === draft.userId)?.active_units ??
+                  [];
+                return (
+                  <div className="action-item-supporting-pic" key={index}>
+                    {!creationPicDirectoryLoading && (
+                      <ActionItemPicPicker
+                        enabled={Boolean(selectedSource) && !createSaving}
+                        options={picPickerOptions(creationPicDirectory).filter(
+                          (person) =>
+                            person.id !== mainPicUserId &&
+                            !supportingPicDrafts.some(
+                              (otherDraft, otherIndex) =>
+                                otherIndex !== index && otherDraft.userId === person.id,
+                            ),
+                        )}
+                        label={label}
+                        otherLabel={`Nama/jabatan ${label.toLowerCase()}`}
+                        value={draft.userId}
+                        onChange={(value) =>
+                          setSupportingPicDrafts((previous) =>
+                            previous.map((entry, entryIndex) =>
+                              entryIndex === index
+                                ? { userId: value, displayName: '', originUnitId: '' }
+                                : entry,
+                            ),
+                          )
+                        }
+                        otherValue={draft.displayName}
+                        onOtherChange={(value) =>
+                          setSupportingPicDrafts((previous) =>
+                            previous.map((entry, entryIndex) =>
+                              entryIndex === index ? { ...entry, displayName: value } : entry,
+                            ),
+                          )
+                        }
+                        required={false}
+                      />
+                    )}
+                    {draft.userId && draft.userId !== '__OTHER__' && activeUnits.length > 0 && (
+                      <label>
+                        Unit asal {label.toLowerCase()} (opsional)
+                        <select
+                          value={draft.originUnitId}
+                          onChange={(event) =>
+                            setSupportingPicDrafts((previous) =>
+                              previous.map((entry, entryIndex) =>
+                                entryIndex === index
+                                  ? { ...entry, originUnitId: event.target.value }
+                                  : entry,
+                              ),
+                            )
+                          }
+                          disabled={creationPicDirectoryLoading || createSaving}
+                        >
+                          <option value="">Tidak dipilih</option>
+                          {activeUnits.map((unit) => (
+                            <option key={unit.id} value={unit.id}>
+                              {unit.unit_code} · {unit.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <button
+                      className="text-button"
+                      type="button"
+                      disabled={createSaving}
+                      onClick={() =>
+                        setSupportingPicDrafts((previous) =>
+                          previous.filter((_, entryIndex) => entryIndex !== index),
+                        )
+                      }
+                    >
+                      Hapus {label}
+                    </button>
+                  </div>
+                );
+              })}
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={createSaving || creationPicDirectoryLoading}
+                onClick={() =>
+                  setSupportingPicDrafts((previous) => [...previous, emptySupportingPicDraft()])
+                }
+              >
+                Tambah PIC
+              </button>
               {createError && (
                 <p className="minutes-alert" role="alert">
                   {createError}
@@ -1952,13 +2009,6 @@ function ActionItemManagement({
                     !selectedSource ||
                     creationPicDirectoryLoading ||
                     (!mainPicUserId && !mainPicDisplayName.trim()) ||
-                    (mainPicUserId !== '__OTHER__' &&
-                      Boolean(mainPicUserId) &&
-                      !mainPicOriginUnitId) ||
-                    (supportingPicUserId === '__OTHER__' && !supportingPicDisplayName.trim()) ||
-                    (supportingPicUserId !== '__OTHER__' &&
-                      Boolean(supportingPicUserId) &&
-                      !supportingPicOriginUnitId) ||
                     creationRevisionsLoading
                   }
                 >

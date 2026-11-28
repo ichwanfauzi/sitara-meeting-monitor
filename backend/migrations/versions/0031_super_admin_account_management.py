@@ -29,6 +29,17 @@ _USER_ACTIONS = (
 )
 
 
+def _expand_alembic_version_table(dialect: str) -> None:
+    if dialect == "postgresql":
+        op.alter_column(
+            "alembic_version",
+            "version_num",
+            existing_type=sa.String(length=32),
+            type_=sa.String(length=64),
+            existing_nullable=False,
+        )
+
+
 def _set_audit_constraints(
     *,
     include_user_events: bool,
@@ -108,6 +119,7 @@ def upgrade() -> None:
     if dialect not in {"postgresql", "sqlite"}:
         raise RuntimeError("Super Admin account management migration requires PostgreSQL or SQLite")
 
+    _expand_alembic_version_table(dialect)
     op.add_column(
         "users",
         sa.Column(

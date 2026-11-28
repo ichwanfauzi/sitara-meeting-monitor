@@ -50,11 +50,7 @@ describe('Super Admin account management', () => {
   it('does not request or show managed accounts to non-Super Admin users', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    render(
-      <AdminUserManagement
-        authenticatedUser={{ ...superAdmin, roles: ['SEKRETARIAT'] }}
-      />,
-    );
+    render(<AdminUserManagement authenticatedUser={{ ...superAdmin, roles: ['SEKRETARIAT'] }} />);
 
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Halaman ini hanya tersedia untuk Super Admin.',
@@ -65,9 +61,7 @@ describe('Super Admin account management', () => {
   it('lists account identity, role, activation, and forced-password state from the API', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        jsonResponse({ items: [warekAccount, inactiveAccount], total: 2 }),
-      ),
+      vi.fn().mockResolvedValue(jsonResponse({ items: [warekAccount, inactiveAccount], total: 2 })),
     );
     render(<AdminUserManagement authenticatedUser={superAdmin} />);
 
@@ -117,10 +111,7 @@ describe('Super Admin account management', () => {
     await user.type(screen.getByLabelText('Nama lengkap'), 'Warek Baru Sintetis');
     await user.type(screen.getByLabelText('Email'), 'warek-baru@example.test');
     await user.selectOptions(screen.getByLabelText('Peran'), 'WAREK');
-    await user.selectOptions(
-      screen.getByLabelText('Jabatan'),
-      'Wakil Rektor I Bidang Akademik',
-    );
+    await user.selectOptions(screen.getByLabelText('Jabatan'), 'Wakil Rektor I Bidang Akademik');
     await user.click(screen.getByRole('button', { name: 'Buat akun' }));
 
     expect(window.confirm).toHaveBeenCalled();
@@ -136,9 +127,7 @@ describe('Super Admin account management', () => {
         role_code: 'WAREK',
       }),
     );
-    expect(new Headers(createRequest?.[1]?.headers).get('X-CSRF-Token')).toBe(
-      'synthetic-csrf',
-    );
+    expect(new Headers(createRequest?.[1]?.headers).get('X-CSRF-Token')).toBe('synthetic-csrf');
 
     await user.click(screen.getByRole('button', { name: 'Sembunyikan kata sandi sementara' }));
     expect(screen.queryByText('synthetic-temporary-password')).not.toBeInTheDocument();
@@ -152,16 +141,10 @@ describe('Super Admin account management', () => {
       if (path === '/api/v1/admin/users' && !init?.method) {
         return jsonResponse({ items: [warekAccount, inactiveAccount], total: 2 });
       }
-      if (
-        path === `/api/v1/admin/users/${inactiveAccount.id}` &&
-        init?.method === 'PATCH'
-      ) {
+      if (path === `/api/v1/admin/users/${inactiveAccount.id}` && init?.method === 'PATCH') {
         return jsonResponse({ ...inactiveAccount, is_active: true });
       }
-      if (
-        path === `/api/v1/admin/users/${warekAccount.id}` &&
-        init?.method === 'PATCH'
-      ) {
+      if (path === `/api/v1/admin/users/${warekAccount.id}` && init?.method === 'PATCH') {
         return jsonResponse({ ...warekAccount, is_active: false });
       }
       if (

@@ -64,8 +64,6 @@ class ActionItemCreate(BaseModel):
             raise ValueError("Choose an active PIC or enter a PIC name")
         if self.main_pic_user_id is None and self.main_pic_origin_unit_id is not None:
             raise ValueError("Named PICs cannot have a verified origin unit")
-        if self.main_pic_user_id is not None and self.main_pic_origin_unit_id is None:
-            raise ValueError("Choose the PIC's active origin unit")
         return self
 
 
@@ -103,8 +101,6 @@ class ActionItemAssignmentCreate(BaseModel):
             raise ValueError("Choose an active PIC or enter a PIC name")
         if self.assignee_user_id is None and self.pic_origin_unit_id is not None:
             raise ValueError("Named PICs cannot have a verified origin unit")
-        if self.assignee_user_id is not None and self.pic_origin_unit_id is None:
-            raise ValueError("Choose the PIC's active origin unit")
         return self
 
 

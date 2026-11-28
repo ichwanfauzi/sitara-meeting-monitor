@@ -64,7 +64,7 @@ def organization_context() -> Iterator[
         "pic_main": ["PIC"],
         "pic_support": ["PIC"],
         "pic_unassigned": ["PIC"],
-        "pic_no_membership": ["PIC"],
+        "pic_no_membership": ["WAREK"],
         "pic_expired_membership": ["PIC"],
         "pic_inactive": ["PIC"],
         "mixed_rector_pic": ["REKTOR", "PIC"],
@@ -235,7 +235,7 @@ def test_task_scope_is_role_and_organization_scoped(
         supporting_pic_user_ids=set(),
         at=NOW,
     )
-    assert not can_access_task_scope(
+    assert can_access_task_scope(
         session,
         users["mixed_manager_pic"],
         main_pic_user_id=users["pic_main"].id,
@@ -277,7 +277,7 @@ def test_task_scope_is_role_and_organization_scoped(
         supporting_pic_user_ids=set(),
         at=NOW,
     )
-    assert not can_access_task_scope(
+    assert can_access_task_scope(
         session,
         users["mixed_rector_pic"],
         main_pic_user_id=users["pic_main"].id,
@@ -324,10 +324,10 @@ def test_task_operators_and_meeting_leaders_can_assign_from_the_core_roster(
     assert not is_active_secretariat(session, users["mixed_secretariat_admin"])
     assert is_active_action_manager(session, users["secretariat"])
     assert is_active_action_manager(session, users["manager_legal"])
-    assert not is_active_action_manager(session, users["mixed_manager_pic"])
+    assert is_active_action_manager(session, users["mixed_manager_pic"])
     assert can_assign_pic(session, users["secretariat"], users["manager_legal"].id, at=NOW)
     assert can_assign_pic(session, users["manager_legal"], users["warek"].id, at=NOW)
-    assert not can_assign_pic(session, users["mixed_manager_pic"], users["warek"].id, at=NOW)
+    assert can_assign_pic(session, users["mixed_manager_pic"], users["warek"].id, at=NOW)
     assert not can_assign_pic(session, users["rector"], users["warek"].id, at=NOW)
     assert not can_assign_pic(session, users["warek"], users["rector"].id, at=NOW)
     assert not can_assign_pic(session, users["secretariat"], users["pic_main"].id, at=NOW)
@@ -338,7 +338,8 @@ def test_task_operators_and_meeting_leaders_can_assign_from_the_core_roster(
     assert not can_assign_pic(session, users["secretariat"], users["ordinary"].id, at=NOW)
     assert not can_assign_pic(session, users["secretariat"], UUID(int=0), at=NOW)
     assert not can_assign_pic(session, users["secretariat"], users["pic_inactive"].id, at=NOW)
-    assert not can_assign_pic(session, users["secretariat"], users["pic_no_membership"].id, at=NOW)
+    assert can_assign_pic(session, users["secretariat"], users["pic_no_membership"].id, at=NOW)
+    assert not has_active_unit_membership(session, users["pic_no_membership"].id, at=NOW)
 
 
 def test_manager_legal_matches_secretariat_task_scope_and_assignment_authority(
@@ -355,19 +356,12 @@ def test_manager_legal_matches_secretariat_task_scope_and_assignment_authority(
         at=NOW,
     )
     assert can_assign_pic(session, users["manager_legal"], users["warek"].id, at=NOW)
-    assert not is_active_action_manager(session, users["mixed_manager_pic"])
+    assert is_active_action_manager(session, users["mixed_manager_pic"])
     assert can_access_task_scope(
-        session,
-        users["mixed_manager_pic"],
-        main_pic_user_id=users["mixed_manager_pic"].id,
-        supporting_pic_user_ids=set(),
-        at=NOW,
-    )
-    assert not can_access_task_scope(
         session,
         users["mixed_manager_pic"],
         main_pic_user_id=users["pic_main"].id,
         supporting_pic_user_ids=set(),
         at=NOW,
     )
-    assert not can_assign_pic(session, users["mixed_manager_pic"], users["warek"].id, at=NOW)
+    assert can_assign_pic(session, users["mixed_manager_pic"], users["warek"].id, at=NOW)

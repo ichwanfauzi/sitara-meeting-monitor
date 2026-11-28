@@ -189,7 +189,7 @@ tabel tersendiri dan dicetak dalam format landscape.
 - SITARA tidak menyediakan input audio, pemutar rekaman, atau kolom transkripsi. Hasil rapat yang telah disiapkan dimasukkan dan ditinjau manusia pada tabel notulensi terstruktur; integrasi AI eksternal belum tersedia.
 - Riwayat revisi dan identitas pembuat tidak ditampilkan pada editor operasional; akses teknis DBA tetap melalui jalur administrasi.
 
-Selama sesi LIVE, pengguna aktif Sekretariat, Manager Legal, Rektor, dan Warek dapat mengedit notulensi. Notulis opsional dipilih saat rapat dibuat untuk atribusi, bukan sebagai gerbang edit. Setiap editor mengirim revisi lengkap dengan `base_revision_id`; revisi usang ditolak agar tidak menimpa perubahan yang lebih baru. Kolaborasi real-time belum tersedia.
+Selama sesi LIVE, pengguna aktif Sekretariat, Manager Legal, dan Warek dapat mengedit notulensi; Rektor memiliki akses baca saja. Notulis opsional dipilih saat rapat dibuat untuk atribusi, bukan sebagai gerbang edit. Setiap editor mengirim revisi lengkap dengan `base_revision_id`; revisi usang ditolak agar tidak menimpa perubahan yang lebih baru. Kolaborasi real-time belum tersedia.
 
 Form editor mengelompokkan pokok bahasan, putusan/arahan, PIC usulan, PIC pendukung opsional,
 output, dan target
@@ -197,6 +197,9 @@ secara berurutan di dalam kartu agenda. Seluruh isi tetap dikirim sebagai satu s
 revisi terstruktur. Revisi teks lama tetap tersimpan; isinya tidak disalin atau dipetakan
 ke agenda secara otomatis. Detail PIC, output, dan target hanya ditampilkan setelah putusan
 ditandai memerlukan tindak lanjut.
+Revisi aktif format v1 harus ditinjau manusia dan disusun sebagai revisi v2 baru sebelum rapat
+dapat difinalisasi. Editor tetap menyediakan teks legacy untuk dibaca, menyimpan revisi baru
+secara append-only, dan mengharuskan review valid pada revisi v2 aktif.
 Setiap pokok pembahasan memakai satu baris visual; beberapa putusan ditampilkan sebagai
 daftar bernomor di dalam baris yang sama. Nomor hanya ditampilkan pada putusan; PIC, Output,
 dan Target di kolom masing-masing tidak diberi nomor berulang. Target penyelesaian dapat diisi
@@ -212,14 +215,14 @@ di editor.
 - Tampilkan konteks rapat/agenda/putusan yang relevan kepada pengguna yang berwenang.
 - Field tugas: ringkasan, deskripsi, output yang diharapkan, PIC utama, PIC pendukung, target, prioritas, status resmi, update progres, dan bukti.
 - Pilih PIC utama dan pendukung dari daftar pengguna inti berdasarkan jabatan; sediakan pilihan `Lainnya` untuk nama/jabatan di luar daftar. Tampilkan jabatan dan peran assignment, tanpa kolom pencarian PIC terpisah.
-- PIC utama dan pendukung dapat diisi berdampingan saat membuat tindak lanjut; detail menampilkan pasangan jabatan dan perannya, misalnya `Wakil Rektor I · PIC pendukung`.
+- PIC utama dan beberapa PIC pendukung dapat diisi saat membuat tindak lanjut. Tombol **Tambah PIC** menambah baris pendukung dan tiap baris dapat dihapus; detail menampilkan seluruh assignment aktif. Unit asal bersifat opsional.
 - Halaman awal Tindak Lanjut memakai pola hero, pencarian, dan panel hasil yang sama dengan menu Rapat. Tampilkan tombol Buat Tindak Lanjut dan daftar tugas tanpa detail panjang; kartu menonjolkan judul/tenggat serta label status di sisi kanan. Saat tombol pembuatan dipilih, form menggantikan daftar; tombol kembali membawa pengguna ke daftar.
 - Memilih tugas membuka detail dalam dialog dengan latar belakang buram. Daftar tugas menampilkan judul dan status; detail, progres, bukti, dan PIC lengkap tetap berada di dialog.
 - Sekretariat/Manager Legal dapat mengedit atau mengeluarkan tugas aktif dari daftar. Pengaturan PIC ditempatkan dalam panel Edit. Menghapus berarti soft delete agar progres, bukti, assignment, dan audit tetap tersimpan.
 - Daftar Tindak Lanjut aktif tidak menampilkan tugas berstatus `SELESAI`; tugas selesai ditemukan di Repository.
 - Pengakhiran penugasan PIC pendukung oleh Sekretariat atau Manager Legal memerlukan dua konfirmasi berurutan sebelum permintaan dikirim.
 - Pisahkan **status resmi** dari **persentase/catatan progres**.
-- PIC dapat mengirim pembaruan dan lampiran, tetapi tidak memiliki kontrol perubahan status resmi.
+- Hanya assignee dengan assignment aktif dapat mengirim pembaruan dan lampiran; role Rektor/Warek tidak cukup tanpa assignment. Assignment tidak memberi kontrol status resmi. Hak status tetap mengikuti role Sekretariat/Manager Legal.
 - Alasan revisi dari Sekretariat harus ditampilkan ke penerima tugas yang berwenang.
 
 ### 7.6 Decision Brief
@@ -232,7 +235,8 @@ di editor.
 - Setiap putusan pada revisi sumber harus tercantum dalam Decision Brief yang terhubung ke rapat dan revisi tersebut.
 - Histori versi dan workflow approval tetap terikat pada revisi sumber. Data ringkasan/prioritas/catatan dari versi lama tetap terbaca dari arsip, tetapi form baru memakai satu kolom ringkasan putusan/tindak lanjut.
 - Setiap versi mengacu pada ID revisi notulensi dan keputusan sumber yang tepat; perubahan revisi sumber menandai versi lama usang tanpa mengubah isi historis.
-- Pengajuan hanya tersedia setelah rapat `FINAL` dan review `VALID` untuk revisi sumber yang tepat. Pembuat versi atau pejabat approver (Rektor/Warek/Sekretariat/Manager Legal) dalam scope dapat mengajukan; pembuat tidak dapat menyetujui versinya sendiri, penolakan wajib beralasan, dan hanya pembuat yang dapat menarik pengajuan saat pending.
+- Pembuatan, pengajuan, dan persetujuan hanya tersedia saat rapat `LIVE`; pengajuan memerlukan review `VALID` untuk revisi sumber yang tepat. Jika revisi aktif memiliki putusan, versi Decision Brief terbaru yang terikat ke revisi itu harus disetujui sebelum rapat dapat menjadi `FINAL`; tanpa putusan, brief tidak diwajibkan. Pembuat versi atau pejabat approver (Rektor/Warek/Sekretariat/Manager Legal) dalam scope dapat mengajukan; pembuat tidak dapat menyetujui versinya sendiri, penolakan wajib beralasan, dan hanya pembuat yang dapat menarik pengajuan saat pending.
+- Saat rapat `FINAL`, notulensi dan Decision Brief hanya dapat dilihat/dicetak; pekerjaan Action Item tetap berjalan. Arsip hanya dapat dilakukan setelah semua Action Item aktif berstatus `SELESAI`; `ARCHIVED` bersifat hanya-baca untuk seluruh mutasi bisnis.
 - PIC dan Super Admin tidak dapat membaca Decision Brief. Status dan histori approval berasal dari event append-only; koreksi konten harus menjadi versi baru.
 - PostgreSQL 16 concurrency/integrity telah diverifikasi pada target disposable di Stage 19; browser E2E belum dijalankan. Formal publication/finalisasi dokumen setelah approval belum tersedia; jangan menampilkan brief sebagai dokumen final.
 - AI (jika kelak dipakai) membantu menyarankan konten; jangan finalisasi otomatis.

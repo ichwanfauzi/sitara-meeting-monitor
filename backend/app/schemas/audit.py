@@ -38,6 +38,7 @@ class AuditEventCreate(BaseModel):
         "user.reactivated",
         "user.password_reset",
         "user.password_changed",
+        "user.password_recovered",
         "user.provisioned",
     ]
     object_type: Literal["meeting", "decision_brief_version", "disposition", "action_item", "user"]
@@ -96,6 +97,23 @@ class AuditEventCreate(BaseModel):
                 )
                 if self.before_values != expected_before or self.after_values != expected_values:
                     raise ValueError("User activation event payload does not match the allowlist")
+                return self
+            if self.action == "user.password_recovered":
+                reason = self.after_values.get("reason") if self.after_values is not None else None
+                if (
+                    self.actor_type != "SYSTEM"
+                    or self.before_values is None
+                    or set(self.before_values) != {"must_change_password"}
+                    or self.before_values["must_change_password"] not in {"true", "false"}
+                    or self.after_values is None
+                    or set(self.after_values) != {"must_change_password", "reason"}
+                    or self.after_values["must_change_password"] != "true"
+                    or reason is None
+                    or not reason.strip()
+                    or len(reason) > 500
+                    or any(ord(character) < 32 for character in reason)
+                ):
+                    raise ValueError("User password recovery event payload is invalid")
                 return self
             expected_password_state = "false" if self.action == "user.password_changed" else "true"
             if self.before_values is not None or self.after_values != {

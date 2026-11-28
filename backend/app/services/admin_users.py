@@ -260,7 +260,7 @@ def update_managed_user(
             "Super Admin roles are managed only by the local provisioning command"
         )
 
-    prior_active = user.is_active
+    prior_active = bool(user.is_active)
     prior_snapshot = _snapshot(user)
     role_changed = "role_code" in fields and payload.role_code not in role_codes
     next_role_code = (
@@ -269,7 +269,12 @@ def update_managed_user(
         else next(iter(role_codes))
     )
     next_job_title = payload.job_title if "job_title" in fields else user.job_title
-    next_active = payload.is_active if "is_active" in fields else user.is_active
+    if "is_active" in fields:
+        if payload.is_active is None:
+            raise AdminUserInvalid("Required account fields cannot be null")
+        next_active = payload.is_active
+    else:
+        next_active = bool(user.is_active)
 
     if not target_is_super_admin and (
         role_changed
@@ -299,8 +304,12 @@ def update_managed_user(
             raise LastSuperAdmin
 
     if "email" in fields:
+        if payload.email is None:
+            raise AdminUserInvalid("Required account fields cannot be null")
         user.email = payload.email
     if "full_name" in fields:
+        if payload.full_name is None:
+            raise AdminUserInvalid("Required account fields cannot be null")
         user.full_name = payload.full_name.strip()
     if "job_title" in fields:
         user.job_title = payload.job_title.strip() if payload.job_title else None

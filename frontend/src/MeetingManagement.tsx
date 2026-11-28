@@ -10,6 +10,7 @@ import {
   deleteAgenda,
   deleteExternalMeetingParticipant,
   deleteMeetingParticipant,
+  getDecisionBriefHistory,
   getMeeting,
   getMeetingParticipantOptions,
   getMeetingsPage,
@@ -19,6 +20,7 @@ import {
   updateAgenda,
   updateMeetingMetadata,
   type AuthenticatedUser,
+  type DecisionBriefVersion,
   type MeetingAgenda,
   type MeetingCreateInput,
   type MeetingMetadataUpdateInput,
@@ -99,6 +101,43 @@ function reviewIsValid(reviews: MinutesReview[], revision: MinutesRevision | nul
   );
 }
 
+interface MeetingReviewState {
+  revision: MinutesRevision | null;
+  hasValidReview: boolean;
+  decisionBriefRequired: boolean;
+  hasApprovedDecisionBrief: boolean;
+}
+
+async function loadMeetingReviewState(meetingId: string): Promise<MeetingReviewState> {
+  const [revisions, reviews] = await Promise.all([
+    getMinutesRevisions(meetingId),
+    getMinutesReviews(meetingId),
+  ]);
+  const revision = activeRevision(revisions);
+  const decisionBriefRequired = Boolean(
+    revision?.format_version === 2 &&
+    revision.discussions.some((discussion) => discussion.decisions.length > 0),
+  );
+  let hasApprovedDecisionBrief = false;
+  if (decisionBriefRequired && revision) {
+    const briefs = await getDecisionBriefHistory(meetingId);
+    const activeBrief = briefs
+      .filter((brief) => brief.source_minutes_revision_id === revision.id)
+      .reduce<DecisionBriefVersion | null>(
+        (latest, brief) =>
+          latest === null || brief.version_number > latest.version_number ? brief : latest,
+        null,
+      );
+    hasApprovedDecisionBrief = activeBrief?.approval_state === 'APPROVED';
+  }
+  return {
+    revision,
+    hasValidReview: reviewIsValid(reviews, revision),
+    decisionBriefRequired,
+    hasApprovedDecisionBrief,
+  };
+}
+
 function MeetingManagement({ authenticatedUser }: { authenticatedUser: AuthenticatedUser }) {
   const [route, setRoute] = useState<MeetingRoute>(routeFromHash);
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
@@ -120,6 +159,8 @@ function MeetingManagement({ authenticatedUser }: { authenticatedUser: Authentic
   const [editingAgendaId, setEditingAgendaId] = useState<string | null>(null);
   const [minutesRevision, setMinutesRevision] = useState<MinutesRevision | null>(null);
   const [hasValidReview, setHasValidReview] = useState(false);
+  const [decisionBriefRequired, setDecisionBriefRequired] = useState(false);
+  const [hasApprovedDecisionBrief, setHasApprovedDecisionBrief] = useState(false);
   const [statusBusy, setStatusBusy] = useState(false);
 
   const navigate = useCallback((next: MeetingRoute) => {
@@ -188,6 +229,8 @@ function MeetingManagement({ authenticatedUser }: { authenticatedUser: Authentic
       setDetail(null);
       setMinutesRevision(null);
       setHasValidReview(false);
+      setDecisionBriefRequired(false);
+      setHasApprovedDecisionBrief(false);
       return;
     }
     let active = true;
@@ -196,18 +239,17 @@ function MeetingManagement({ authenticatedUser }: { authenticatedUser: Authentic
     void Promise.all([
       getMeeting(route.id),
       getMeetingParticipantOptions().catch(() => []),
-      canChangeStatus(authenticatedUser)
-        ? Promise.all([getMinutesRevisions(route.id), getMinutesReviews(route.id)])
-        : Promise.resolve(null),
+      canChangeStatus(authenticatedUser) ? loadMeetingReviewState(route.id) : Promise.resolve(null),
     ])
       .then(([meeting, participantOptions, reviewData]) => {
         if (!active) return;
         setDetail(meeting);
         setOptions(participantOptions);
         if (reviewData) {
-          const revision = activeRevision(reviewData[0]);
-          setMinutesRevision(revision);
-          setHasValidReview(reviewIsValid(reviewData[1], revision));
+          setMinutesRevision(reviewData.revision);
+          setHasValidReview(reviewData.hasValidReview);
+          setDecisionBriefRequired(reviewData.decisionBriefRequired);
+          setHasApprovedDecisionBrief(reviewData.hasApprovedDecisionBrief);
         }
       })
       .catch((error: unknown) => {
@@ -225,14 +267,15 @@ function MeetingManagement({ authenticatedUser }: { authenticatedUser: Authentic
     const [meeting, reviewData] = await Promise.all([
       getMeeting(meetingId),
       canChangeStatus(authenticatedUser)
-        ? Promise.all([getMinutesRevisions(meetingId), getMinutesReviews(meetingId)])
+        ? loadMeetingReviewState(meetingId)
         : Promise.resolve(null),
     ]);
     setDetail(meeting);
     if (reviewData) {
-      const revision = activeRevision(reviewData[0]);
-      setMinutesRevision(revision);
-      setHasValidReview(reviewIsValid(reviewData[1], revision));
+      setMinutesRevision(reviewData.revision);
+      setHasValidReview(reviewData.hasValidReview);
+      setDecisionBriefRequired(reviewData.decisionBriefRequired);
+      setHasApprovedDecisionBrief(reviewData.hasApprovedDecisionBrief);
     }
   }
 
@@ -398,6 +441,13 @@ function MeetingManagement({ authenticatedUser }: { authenticatedUser: Authentic
 
   async function changeStatus(status: MeetingStatus) {
     if (!detail || !canChangeStatus(authenticatedUser)) return;
+    const confirmation =
+      status === 'FINAL'
+        ? 'Finalkan rapat? Notulensi dan Decision Brief aktif akan dikunci untuk pengeditan.'
+        : status === 'ARCHIVED'
+          ? 'Arsipkan rapat? Seluruh data rapat dan tindak lanjut akan dikunci.'
+          : null;
+    if (confirmation && !window.confirm(confirmation)) return;
     setStatusBusy(true);
     setFormError(null);
     setNotice(null);
@@ -715,16 +765,19 @@ function MeetingManagement({ authenticatedUser }: { authenticatedUser: Authentic
                     Tandai notulensi valid
                   </button>
                 )}
-                {detail.status === 'LIVE' && hasValidReview && (
-                  <button
-                    type="button"
-                    className="primary-button"
-                    disabled={statusBusy}
-                    onClick={() => void changeStatus('FINAL')}
-                  >
-                    Selesaikan rapat
-                  </button>
-                )}
+                {detail.status === 'LIVE' &&
+                  hasValidReview &&
+                  minutesRevision?.format_version !== 1 &&
+                  (!decisionBriefRequired || hasApprovedDecisionBrief) && (
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={statusBusy}
+                      onClick={() => void changeStatus('FINAL')}
+                    >
+                      Selesaikan rapat
+                    </button>
+                  )}
                 {detail.status === 'FINAL' && (
                   <button
                     type="button"
@@ -739,6 +792,21 @@ function MeetingManagement({ authenticatedUser }: { authenticatedUser: Authentic
               {detail.status === 'LIVE' && !minutesRevision && (
                 <small>Tambahkan notulensi sebelum rapat dapat diselesaikan.</small>
               )}
+              {detail.status === 'LIVE' && minutesRevision?.format_version === 1 && (
+                <small role="status">
+                  Notulensi format v1 belum bisa difinalisasi. Tinjau isi lama, susun hasil
+                  pemeriksaan manusia sebagai revisi v2 baru di editor notulensi, lalu validasi
+                  revisi aktif.
+                </small>
+              )}
+              {detail.status === 'LIVE' &&
+                hasValidReview &&
+                decisionBriefRequired &&
+                !hasApprovedDecisionBrief && (
+                  <small>
+                    Decision Brief aktif harus disetujui sebelum rapat dapat diselesaikan.
+                  </small>
+                )}
             </div>
           )}
         </section>

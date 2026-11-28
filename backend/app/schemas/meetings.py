@@ -245,7 +245,7 @@ class MinutesDecisionCreate(BaseModel):
 class MinutesDiscussionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    agenda_id: UUID
+    agenda_id: UUID | None
     subject: str | None = Field(default=None, max_length=500)
     content: str = Field(min_length=1, max_length=100_000)
     decisions: list[MinutesDecisionCreate] = Field(default_factory=list, max_length=100)
@@ -466,7 +466,7 @@ class MinutesDecisionResponse(BaseModel):
 
 class MinutesDiscussionResponse(BaseModel):
     id: UUID
-    agenda_id: UUID
+    agenda_id: UUID | None
     discussion_number: int
     subject: str | None
     content: str
@@ -487,8 +487,8 @@ class MinutesRevisionResponse(BaseModel):
 class DecisionBriefDecisionResponse(BaseModel):
     decision_id: UUID
     source_decision_text: str
-    source_agenda_id: UUID
-    source_agenda_title: str
+    source_agenda_id: UUID | None
+    source_agenda_title: str | None
     source_discussion_id: UUID
     source_discussion_subject: str | None
     brief_text: str | None

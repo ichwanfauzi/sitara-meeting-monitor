@@ -42,9 +42,7 @@ function errorMessage(error: unknown): string {
     : 'Terjadi kesalahan saat mengelola akun. Coba lagi.';
 }
 
-export default function AdminUserManagement({
-  authenticatedUser,
-}: AdminUserManagementProps) {
+export default function AdminUserManagement({ authenticatedUser }: AdminUserManagementProps) {
   const authorized = isStandaloneSuperAdmin(authenticatedUser);
   const [accounts, setAccounts] = useState<AdminManagedUser[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,9 +65,7 @@ export default function AdminUserManagement({
     setLoadError(null);
     try {
       const result = await getAdminUsers();
-      setAccounts(
-        result.items.filter((account) => !account.roles.includes('SUPER_ADMIN')),
-      );
+      setAccounts(result.items.filter((account) => !account.roles.includes('SUPER_ADMIN')));
     } catch (error) {
       setLoadError(errorMessage(error));
     } finally {
@@ -128,7 +124,11 @@ export default function AdminUserManagement({
   async function handleActivationChange(account: AdminManagedUser) {
     const nextActive = !account.is_active;
     const action = nextActive ? 'aktifkan kembali' : 'nonaktifkan';
-    if (!window.confirm(`${action[0].toLocaleUpperCase('id-ID')}${action.slice(1)} akun ${account.full_name}?`)) {
+    if (
+      !window.confirm(
+        `${action[0].toLocaleUpperCase('id-ID')}${action.slice(1)} akun ${account.full_name}?`,
+      )
+    ) {
       return;
     }
 
@@ -137,9 +137,7 @@ export default function AdminUserManagement({
     setTemporaryPassword(null);
     try {
       const updated = await updateAdminUserStatus(account.id, nextActive);
-      setAccounts((current) =>
-        current.map((item) => (item.id === updated.id ? updated : item)),
-      );
+      setAccounts((current) => current.map((item) => (item.id === updated.id ? updated : item)));
     } catch (error) {
       setActionError(errorMessage(error));
     } finally {

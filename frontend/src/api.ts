@@ -402,7 +402,7 @@ export interface MinutesDecision {
 
 export interface MinutesDiscussion {
   id: string;
-  agenda_id: string;
+  agenda_id: string | null;
   discussion_number: number;
   subject: string | null;
   content: string;
@@ -442,8 +442,8 @@ export interface MinutesReviewCreateInput {
 export interface DecisionBriefDecision {
   decision_id: string;
   source_decision_text: string;
-  source_agenda_id: string;
-  source_agenda_title: string;
+  source_agenda_id: string | null;
+  source_agenda_title: string | null;
   source_discussion_id: string;
   source_discussion_subject: string | null;
   brief_text: string | null;
@@ -494,7 +494,7 @@ export interface DecisionBriefVersionInput {
 }
 
 export interface StructuredMinutesDiscussionInput {
-  agenda_id: string;
+  agenda_id: string | null;
   subject: string | null;
   content: string;
   decisions: {
@@ -644,8 +644,7 @@ function isAuthenticatedUser(payload: unknown): payload is AuthenticatedUser {
     'roles' in payload &&
     Array.isArray(payload.roles) &&
     payload.roles.every((role) => typeof role === 'string') &&
-    (!('must_change_password' in payload) ||
-      typeof payload.must_change_password === 'boolean')
+    (!('must_change_password' in payload) || typeof payload.must_change_password === 'boolean')
   );
 }
 
@@ -675,10 +674,7 @@ export function logout(): Promise<void> {
   return requestJson<void>('/api/v1/auth/logout', { method: 'POST' });
 }
 
-export function changePassword(
-  currentPassword: string,
-  newPassword: string,
-): Promise<void> {
+export function changePassword(currentPassword: string, newPassword: string): Promise<void> {
   return requestJson<void>('/api/v1/auth/change-password', {
     method: 'POST',
     body: JSON.stringify({
@@ -692,9 +688,7 @@ export function getAdminUsers(): Promise<AdminUserList> {
   return requestJson<AdminUserList>('/api/v1/admin/users');
 }
 
-export function createAdminUser(
-  input: AdminUserCreateInput,
-): Promise<AdminUserCreateResult> {
+export function createAdminUser(input: AdminUserCreateInput): Promise<AdminUserCreateResult> {
   return requestJson<AdminUserCreateResult>('/api/v1/admin/users', {
     method: 'POST',
     body: JSON.stringify(input),
@@ -705,18 +699,13 @@ export function updateAdminUserStatus(
   userId: string,
   isActive: boolean,
 ): Promise<AdminManagedUser> {
-  return requestJson<AdminManagedUser>(
-    `/api/v1/admin/users/${encodeURIComponent(userId)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ is_active: isActive }),
-    },
-  );
+  return requestJson<AdminManagedUser>(`/api/v1/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ is_active: isActive }),
+  });
 }
 
-export function resetAdminUserPassword(
-  userId: string,
-): Promise<AdminPasswordResetResult> {
+export function resetAdminUserPassword(userId: string): Promise<AdminPasswordResetResult> {
   return requestJson<AdminPasswordResetResult>(
     `/api/v1/admin/users/${encodeURIComponent(userId)}/reset-password`,
     { method: 'POST' },

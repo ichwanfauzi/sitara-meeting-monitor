@@ -32,18 +32,19 @@ Jika dokumen bertentangan, jangan memilih secara diam-diam. Tunjukkan konflik, s
 
 ## 3. Aturan domain SITARA yang tidak boleh dilanggar
 
-- Role terpisah: `SUPER_ADMIN`, `SEKRETARIAT`, `MANAGER_LEGAL`, `REKTOR`, `WAREK`, `PIC`.
+- Role akun mencakup `SUPER_ADMIN`, `SEKRETARIAT`, `MANAGER_LEGAL`, `REKTOR`, `WAREK`, dan role pembatas konten lama `PIC`. Untuk Action Item, PIC ditentukan oleh assignment aktif, bukan role akun `PIC`.
 - Super Admin bukan akun operasional Sekretariat dan tidak otomatis memiliki kewenangan bisnis Sekretariat.
 - PIC tidak dapat membaca notulen lengkap atau Decision Brief terbatas melalui UI, API, URL langsung, pencarian, ekspor, atau penyimpanan dokumen.
-- Pengguna aktif Sekretariat, Manager Legal, Rektor, dan Warek dapat membaca seluruh Rapim dan mengedit notulensi saat LIVE; gunakan kontrol konflik revisi. PIC dan Super Admin tetap tidak dapat membaca notulen lengkap.
+- Pengguna aktif Sekretariat, Manager Legal, Rektor, dan Warek dapat membaca seluruh Rapim. Hanya Sekretariat, Manager Legal, dan Warek yang dapat mengedit notulensi saat LIVE; Rektor tidak dapat memutasi notulensi maupun metadata rapat. Gunakan kontrol konflik revisi. PIC dan Super Admin tetap tidak dapat membaca notulen lengkap.
 - Notulis opsional dipilih saat rapat dibuat untuk atribusi, bukan sebagai gerbang edit; tidak ada serah-terima notulis. Nomor rapat dapat diubah oleh pengelola rapat pada semua status; perubahan lain dibatasi status dan role. Status rapat dikelola Sekretariat dan Manager Legal.
 - Satu putusan dapat menjadi bukan action item, atau menghasilkan beberapa action item.
 - Satu action item memiliki satu PIC utama aktif dan dapat memiliki beberapa PIC pendukung.
 - Hanya Sekretariat dan Manager Legal dapat membuat/mengelola tindak lanjut. PIC dapat dipilih dari pengguna inti aktif atau dicatat sebagai nama bebas; unit asal/PJ dan alasan penugasan tidak diminta.
-- Sekretariat dan Manager Legal aktif memiliki wewenang yang sama untuk mengubah status resmi tugas dan memverifikasi penyelesaian. Akun campuran PIC atau Super Admin tetap ditolak.
+- Hanya pengguna dengan assignment aktif dapat mengirim progres atau bukti untuk tugas tersebut; Rektor/Warek dapat melakukannya jika ditugaskan. Assignment tidak mengubah status resmi.
+- Sekretariat dan Manager Legal aktif memiliki wewenang yang sama untuk mengubah status resmi tugas, termasuk jika ditugaskan. Assignment tidak memberi wewenang pengelola; Super Admin tetap ditolak.
 - Lima status resmi: `BELUM_DIMULAI`, `BERPROSES`, `TERKENDALA`, `MENUNGGU_ACC`, `SELESAI`.
 - Status `SELESAI` mensyaratkan verifikasi Sekretariat atau Manager Legal dan riwayat yang konsisten.
-- PIC/pimpinan yang diberi kewenangan dapat mengirim update/catatan, tetapi update tidak boleh langsung mengubah status resmi.
+- Pengguna dengan assignment aktif dapat mengirim update/catatan, tetapi update tidak boleh langsung mengubah status resmi. Rektor/Warek yang tidak ditugaskan tidak dapat melapor hanya berdasarkan reporting scope.
 - Dokumen privat secara default; storage key dan URL publik permanen tidak boleh dikirim kepada pengguna yang tidak berwenang.
 - Audit event mencatat perubahan status, persetujuan, perubahan izin, ekspor terbatas, dan tindakan Super Admin, tanpa menyimpan secret atau isi lengkap dokumen rahasia.
 - AI/OCR hanya menyusun draf/ekstraksi; tidak mengesahkan dokumen atau mengubah status tugas.
